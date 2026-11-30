@@ -13,9 +13,14 @@ Configure Strix using environment variables or a config file.
 
 <ParamField path="STRIX_ROOT_LLM" type="string">
   Optional model for the root agent, which plans the scan and coordinates the
-  others. When set, sub-agents still run on `STRIX_LLM`. It uses `LLM_API_KEY`
-  and `LLM_API_BASE` unless it has its own connection (below), and the
-  `STRIX_LLM_*_COST_PER_MTOK` overrides do not apply to it.
+  others. When set, sub-agents still run on `STRIX_LLM`.
+
+  The root model can either inherit the main connection or use its own. With no
+  `ROOT_LLM_API_KEY` or `ROOT_LLM_API_BASE`, it inherits `LLM_API_KEY`,
+  `LLM_API_BASE`, `LLM_EXTRA_HEADERS` and `LLM_EXTRA_BODY`. With either one set,
+  it uses the `ROOT_LLM_*` settings below instead.
+
+  The `STRIX_LLM_*_COST_PER_MTOK` overrides do not apply to it.
 </ParamField>
 
 <ParamField path="ROOT_LLM_API_KEY" type="string">
