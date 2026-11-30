@@ -13,10 +13,29 @@ Configure Strix using environment variables or a config file.
 
 <ParamField path="STRIX_ROOT_LLM" type="string">
   Optional model for the root agent, which plans the scan and coordinates the
-  others. When set, sub-agents still run on `STRIX_LLM`. It uses the same
-  `LLM_API_KEY` and `LLM_API_BASE`, so a `chatgpt/` subscription model cannot be
-  paired with an API-key model, and the `STRIX_LLM_*_COST_PER_MTOK` overrides do
-  not apply to it.
+  others. When set, sub-agents still run on `STRIX_LLM`. It uses `LLM_API_KEY`
+  and `LLM_API_BASE` unless it has its own connection (below), and the
+  `STRIX_LLM_*_COST_PER_MTOK` overrides do not apply to it.
+</ParamField>
+
+<ParamField path="ROOT_LLM_API_KEY" type="string">
+  API key for `STRIX_ROOT_LLM` when it is on a different provider than `STRIX_LLM`.
+</ParamField>
+
+<ParamField path="ROOT_LLM_API_BASE" type="string">
+  Base URL for `STRIX_ROOT_LLM`. Set it with `ROOT_LLM_API_KEY` whenever
+  `LLM_API_BASE` is set, or the root's key is sent to that endpoint.
+</ParamField>
+
+<ParamField path="ROOT_LLM_EXTRA_HEADERS" type="string">
+  JSON object of headers for the root model's own connection. Used in place of
+  `LLM_EXTRA_HEADERS` when `ROOT_LLM_API_KEY` or `ROOT_LLM_API_BASE` is set, or
+  when only one of the two models is a `chatgpt/` subscription model.
+</ParamField>
+
+<ParamField path="ROOT_LLM_EXTRA_BODY" type="string">
+  JSON object of request body fields for the root model's own connection, used
+  in place of `LLM_EXTRA_BODY` under the same conditions.
 </ParamField>
 
 <ParamField path="LLM_API_KEY" type="string">

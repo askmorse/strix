@@ -568,7 +568,7 @@ class StrixProvider(MultiProvider):
     ``api_key``/``base_url`` bind every route this provider resolves to one
     endpoint, for a secondary model (the dedupe judge) whose endpoint differs
     from the main model's process-wide defaults. ``use_responses`` picks the
-    OpenAI route for a second model on the main endpoint (the root agent's).
+    OpenAI route for a second model (the root agent's).
     """
 
     def __init__(
@@ -713,6 +713,8 @@ def configure_sdk_model_defaults(settings: Settings) -> None:
     if settings.telemetry.run_record_timings:
         request_log.register_sink(record_llm_request)
     if codex.subscription_model(llm.model):
+        if llm.root_model and not codex.subscription_model(llm.root_model):
+            _configure_litellm_compatibility()
         return
     _configure_litellm_compatibility()
     _configure_attribution(llm.model)
@@ -735,27 +737,34 @@ def configure_sdk_api_route(model_name: str, settings: Settings) -> None:
 
 
 def resolve_root_model(main_model: str, settings: Settings, override: str | None = None) -> str:
-    """The root agent's model when it differs from ``main_model``, else ``""``.
-
-    The two share one connection, so a ChatGPT-subscription model cannot be
-    paired with an API-key model.
-    """
+    """The root agent's model when it differs from ``main_model``, else ``""``."""
     name = (override or settings.llm.root_model or "").strip()
-    if not name or name == main_model.strip():
-        return ""
-    if bool(codex.subscription_model(name)) != bool(codex.subscription_model(main_model)):
-        raise RuntimeError(
-            f"STRIX_ROOT_LLM={name} and STRIX_LLM={main_model} must both be "
-            f"{codex.SUBSCRIPTION_PREFIX}<model> subscription models or both be API-key models.",
-        )
-    return name
+    return "" if name == main_model.strip() else name
 
 
-def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
-    """Provider with ``model_name``'s own OpenAI route; the process default is ``STRIX_LLM``'s."""
+def root_has_own_connection(model_name: str, settings: Settings) -> bool:
+    """Whether the root model is reached apart from ``STRIX_LLM``'s connection.
+
+    True with a ``ROOT_LLM_API_KEY``/``ROOT_LLM_API_BASE``, or when one of the two
+    models is a ChatGPT-subscription model and the other is not. The root then
+    gets ``ROOT_LLM_EXTRA_HEADERS``/``ROOT_LLM_EXTRA_BODY``, never the main model's.
+    """
+    llm = settings.llm
+    return bool(llm.root_api_key or llm.root_api_base) or bool(
+        codex.subscription_model(model_name)
+    ) != bool(codex.subscription_model(llm.model))
+
+
+def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
+    """Provider for the root model: its own OpenAI route and, if set, its own endpoint."""
     if codex.subscription_model(model_name):
         return StrixProvider()
-    return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
+    llm = settings.llm
+    return StrixProvider(
+        api_key=(llm.root_api_key or "").strip() or None,
+        base_url=(llm.root_api_base or "").strip() or None,
+        use_responses=resolve_api_type(model_name, settings) == "responses",
+    )
 
 
 _RESPONSES_ENDPOINT = "/v1/responses"

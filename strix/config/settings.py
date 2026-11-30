@@ -32,6 +32,16 @@ class LlmSettings(BaseSettings):
     model: str | None = Field(default=None, alias="STRIX_LLM")
     # The root agent's own model; sub-agents stay on ``STRIX_LLM``.
     root_model: str | None = Field(default=None, alias="STRIX_ROOT_LLM")
+    # Setting a key or base gives the root model its own connection, apart from
+    # ``LLM_API_KEY``/``LLM_API_BASE`` and with its own headers and body fields.
+    root_api_key: str | None = Field(default=None, alias="ROOT_LLM_API_KEY", repr=False)
+    root_api_base: str | None = Field(default=None, alias="ROOT_LLM_API_BASE")
+    root_extra_headers: dict[str, str] | None = Field(
+        default=None, alias="ROOT_LLM_EXTRA_HEADERS", repr=False
+    )
+    root_extra_body: dict[str, Any] | None = Field(
+        default=None, alias="ROOT_LLM_EXTRA_BODY", repr=False
+    )
     api_type: ApiType | None = Field(
         default=None,
         validation_alias=AliasChoices("STRIX_API_TYPE", "STRIX_FORCE_API"),

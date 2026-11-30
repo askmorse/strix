@@ -25,8 +25,9 @@ from strix.config.models import (
     configure_sdk_api_route,
     configure_sdk_model_defaults,
     model_supports_images,
-    provider_for_model,
     resolve_root_model,
+    root_has_own_connection,
+    root_model_provider,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
@@ -274,7 +275,8 @@ async def run_strix_scan(
     ``coverage_tools=False`` drops the coverage ledger tools and their prompt
     rules from every agent.
     ``root_model`` (default ``STRIX_ROOT_LLM``) runs the root agent alone on
-    another model; sub-agents stay on ``model``.
+    another model; sub-agents stay on ``model``. ``ROOT_LLM_API_KEY`` and
+    ``ROOT_LLM_API_BASE`` give it its own connection.
     ``subagent_turn_limits`` maps a skill name to a soft turn limit for sub-agents
     spawned with that skill (the largest applies). Agents are warned 10 turns
     before it and reminded past it, but never stopped.
@@ -439,7 +441,8 @@ async def run_strix_scan(
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
 
-        def model_settings_for(model_name: str) -> ModelSettings:
+        def model_settings_for(model_name: str, *, own_connection: bool = False) -> ModelSettings:
+            llm = settings.llm
             return make_model_settings(
                 settings.llm.reasoning_effort,
                 model_name=model_name,
@@ -447,8 +450,8 @@ async def run_strix_scan(
                 parallel_tool_calls=settings.llm.parallel_tool_calls,
                 request_timeout=settings.llm.timeout,
                 prompt_cache=settings.llm.prompt_cache,
-                extra_headers=settings.llm.extra_headers,
-                extra_body=settings.llm.extra_body,
+                extra_headers=llm.root_extra_headers if own_connection else llm.extra_headers,
+                extra_body=llm.root_extra_body if own_connection else llm.extra_body,
             )
 
         run_config = RunConfig(
@@ -466,8 +469,10 @@ async def run_strix_scan(
             root_run_config = dataclasses.replace(
                 run_config,
                 model=root_llm,
-                model_provider=provider_for_model(root_llm, settings),
-                model_settings=model_settings_for(root_llm),
+                model_provider=root_model_provider(root_llm, settings),
+                model_settings=model_settings_for(
+                    root_llm, own_connection=root_has_own_connection(root_llm, settings)
+                ),
             )
         hooks = ReportUsageHooks(
             model=resolved_model,

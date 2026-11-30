@@ -39,14 +39,16 @@ def validate_environment() -> None:
 
     settings = load_settings()
 
-    if codex.subscription_model(settings.llm.model):
-        if not codex.is_authenticated():
+    llm = settings.llm
+    for setting, model in (("STRIX_LLM", llm.model), ("STRIX_ROOT_LLM", llm.root_model)):
+        if codex.subscription_model(model) and not codex.is_authenticated():
             console.print(
-                f"[red]STRIX_LLM={settings.llm.model} uses your ChatGPT subscription, "
+                f"[red]{setting}={model} uses your ChatGPT subscription, "
                 "but you're not signed in.[/] Run [cyan]strix auth login chatgpt[/] first."
             )
             report_error("subscription_not_signed_in")
             sys.exit(1)
+    if codex.subscription_model(llm.model):
         logger.info("Environment OK (ChatGPT subscription)")
         return
 

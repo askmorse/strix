@@ -9,7 +9,11 @@ import pytest
 from agents import RunConfig
 from agents.usage import Usage
 
-from strix.config.models import resolve_root_model
+from strix.config.models import (
+    resolve_root_model,
+    root_has_own_connection,
+    root_model_provider,
+)
 from strix.config.settings import LlmSettings, Settings
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
@@ -39,10 +43,41 @@ def test_a_root_model_is_resolved_and_an_override_wins() -> None:
     assert resolve_root_model(MAIN, _settings(ROOT), "openai/other") == "openai/other"
 
 
-@pytest.mark.parametrize(("main", "root"), [("chatgpt/gpt-5", ROOT), (MAIN, "chatgpt/gpt-5")])
-def test_subscription_and_api_key_models_cannot_be_mixed(main: str, root: str) -> None:
-    with pytest.raises(RuntimeError, match="STRIX_ROOT_LLM"):
-        resolve_root_model(main, _settings(root))
+@pytest.mark.parametrize(
+    ("main", "root", "key", "base", "own"),
+    [
+        (MAIN, ROOT, None, None, False),
+        (MAIN, ROOT, "root-key", None, True),
+        (MAIN, ROOT, None, "https://root.example/v1", True),
+        ("chatgpt/gpt-5", ROOT, None, None, True),
+        (MAIN, "chatgpt/gpt-5", None, None, True),
+        ("chatgpt/gpt-5", "chatgpt/gpt-5-mini", None, None, False),
+    ],
+)
+def test_root_has_its_own_connection_with_credentials_or_another_auth_kind(
+    main: str, root: str, key: str | None, base: str | None, own: bool
+) -> None:
+    settings = Settings(
+        llm=LlmSettings(STRIX_LLM=main, ROOT_LLM_API_KEY=key, ROOT_LLM_API_BASE=base)
+    )
+
+    assert root_has_own_connection(root, settings) is own
+
+
+def test_root_provider_is_bound_to_the_root_credentials() -> None:
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM=MAIN,
+            ROOT_LLM_API_KEY=" root-key ",
+            ROOT_LLM_API_BASE="https://root.example/v1",
+        )
+    )
+
+    provider = root_model_provider(ROOT, settings)
+
+    assert provider._override_api_key == "root-key"
+    assert provider._override_base_url == "https://root.example/v1"
+    assert root_model_provider(ROOT, _settings(ROOT))._override_api_key is None
 
 
 @pytest.mark.asyncio
