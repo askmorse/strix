@@ -567,7 +567,8 @@ class StrixProvider(MultiProvider):
 
     ``api_key``/``base_url`` bind every route this provider resolves to one
     endpoint, for a secondary model (the dedupe judge) whose endpoint differs
-    from the main model's process-wide defaults.
+    from the main model's process-wide defaults. ``use_responses`` picks the
+    OpenAI route for a second model on the main endpoint (the root agent's).
     """
 
     def __init__(
@@ -575,6 +576,7 @@ class StrixProvider(MultiProvider):
         *,
         api_key: str | None = None,
         base_url: str | None = None,
+        use_responses: bool | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -582,7 +584,7 @@ class StrixProvider(MultiProvider):
             openai_base_url=base_url,
             # A custom endpoint is OpenAI-compatible, i.e. chat completions; the
             # global default is the main model's and may say otherwise.
-            openai_use_responses=False if base_url else None,
+            openai_use_responses=False if base_url else use_responses,
             **kwargs,
         )
         self._override_api_key = api_key
@@ -730,6 +732,30 @@ def configure_sdk_api_route(model_name: str, settings: Settings) -> None:
     api_type = resolve_api_type(model_name, settings)
     logger.info("OpenAI API route for %s: %s", model_name, api_type)
     set_default_openai_api(api_type)
+
+
+def resolve_root_model(main_model: str, settings: Settings, override: str | None = None) -> str:
+    """The root agent's model when it differs from ``main_model``, else ``""``.
+
+    The two share one connection, so a ChatGPT-subscription model cannot be
+    paired with an API-key model.
+    """
+    name = (override or settings.llm.root_model or "").strip()
+    if not name or name == main_model.strip():
+        return ""
+    if bool(codex.subscription_model(name)) != bool(codex.subscription_model(main_model)):
+        raise RuntimeError(
+            f"STRIX_ROOT_LLM={name} and STRIX_LLM={main_model} must both be "
+            f"{codex.SUBSCRIPTION_PREFIX}<model> subscription models or both be API-key models.",
+        )
+    return name
+
+
+def provider_for_model(model_name: str, settings: Settings) -> StrixProvider:
+    """Provider with ``model_name``'s own OpenAI route; the process default is ``STRIX_LLM``'s."""
+    if codex.subscription_model(model_name):
+        return StrixProvider()
+    return StrixProvider(use_responses=resolve_api_type(model_name, settings) == "responses")
 
 
 _RESPONSES_ENDPOINT = "/v1/responses"

@@ -11,6 +11,14 @@ Configure Strix using environment variables or a config file.
   Model name in LiteLLM format (e.g., `openrouter/z-ai/glm-5.3`, `openai/gpt-6.1-sol`).
 </ParamField>
 
+<ParamField path="STRIX_ROOT_LLM" type="string">
+  Optional model for the root agent, which plans the scan and coordinates the
+  others. When set, sub-agents still run on `STRIX_LLM`. It uses the same
+  `LLM_API_KEY` and `LLM_API_BASE`, so a `chatgpt/` subscription model cannot be
+  paired with an API-key model, and the `STRIX_LLM_*_COST_PER_MTOK` overrides do
+  not apply to it.
+</ParamField>
+
 <ParamField path="LLM_API_KEY" type="string">
   API key for your LLM provider. Not required for local models or cloud provider auth (Vertex AI, AWS Bedrock).
 </ParamField>

@@ -1,0 +1,125 @@
+"""Tests for running the root agent on its own model (``STRIX_ROOT_LLM``)."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+from agents import RunConfig
+from agents.usage import Usage
+
+from strix.config.models import resolve_root_model
+from strix.config.settings import LlmSettings, Settings
+from strix.core import execution
+from strix.core.agents import AgentCoordinator
+from strix.core.execution import spawn_child_agent
+from strix.core.hooks import LLM_MODEL_KEY, SUBAGENT_CONTEXT_KEY, ReportUsageHooks
+
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+MAIN = "openai/gpt-5-mini"
+ROOT = "openai/gpt-5"
+
+
+def _settings(root_model: str | None) -> Settings:
+    return Settings(llm=LlmSettings(STRIX_LLM=MAIN, STRIX_ROOT_LLM=root_model))
+
+
+@pytest.mark.parametrize("configured", [None, "", "  ", MAIN, f" {MAIN} "])
+def test_no_second_model_means_no_separate_root_model(configured: str | None) -> None:
+    assert resolve_root_model(MAIN, _settings(configured)) == ""
+
+
+def test_a_root_model_is_resolved_and_an_override_wins() -> None:
+    assert resolve_root_model(MAIN, _settings(f" {ROOT} ")) == ROOT
+    assert resolve_root_model(MAIN, _settings(ROOT), "openai/other") == "openai/other"
+
+
+@pytest.mark.parametrize(("main", "root"), [("chatgpt/gpt-5", ROOT), (MAIN, "chatgpt/gpt-5")])
+def test_subscription_and_api_key_models_cannot_be_mixed(main: str, root: str) -> None:
+    with pytest.raises(RuntimeError, match="STRIX_ROOT_LLM"):
+        resolve_root_model(main, _settings(root))
+
+
+@pytest.mark.asyncio
+async def test_child_gets_the_scan_model_values_in_place_of_the_roots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started: list[dict[str, Any]] = []
+
+    async def _run_agent_loop(**kwargs: Any) -> None:
+        started.append(kwargs)
+
+    monkeypatch.setattr(execution, "run_agent_loop", _run_agent_loop)
+    coordinator = AgentCoordinator()
+    await coordinator.register("root", "strix", parent_id=None)
+    sessions: list[Any] = []
+
+    result = await spawn_child_agent(
+        coordinator=coordinator,
+        factory=lambda **_kwargs: "child-agent",
+        agents_db_path=tmp_path / "agents.db",
+        sessions_to_close=sessions,
+        run_config=RunConfig(model=MAIN),
+        max_turns=5,
+        interactive=False,
+        parent_ctx={
+            "agent_id": "root",
+            LLM_MODEL_KEY: ROOT,
+            "supports_images": True,
+            SUBAGENT_CONTEXT_KEY: {LLM_MODEL_KEY: MAIN, "supports_images": False},
+        },
+        name="child",
+        task="do it",
+        skills=[],
+        parent_history=[],
+    )
+    task = coordinator.runtimes[result["agent_id"]].task
+    assert task is not None
+    await task
+    for session in sessions:
+        session.close()
+
+    (call,) = started
+    assert call["context"][LLM_MODEL_KEY] == MAIN
+    assert call["context"]["supports_images"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("context", "expected"),
+    [({"agent_id": "a"}, MAIN), ({"agent_id": "a", LLM_MODEL_KEY: ROOT}, ROOT)],
+)
+async def test_usage_is_recorded_against_the_model_the_agent_ran_on(
+    context: dict[str, Any], expected: str
+) -> None:
+    state = MagicMock()
+    state.get_total_llm_cost.return_value = 0.0
+    ctx = MagicMock(context=context)
+
+    with patch("strix.core.hooks.get_global_report_state", return_value=state):
+        await ReportUsageHooks(model=MAIN).on_llm_end(ctx, MagicMock(), MagicMock(usage=Usage()))
+
+    assert state.record_sdk_usage.call_args.kwargs["model"] == expected
+
+
+@pytest.mark.asyncio
+async def test_compaction_summarizes_through_the_agents_own_provider(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _maybe_compact(_session: Any, **kwargs: Any) -> bool:
+        seen.update(kwargs)
+        return False
+
+    monkeypatch.setattr(execution, "maybe_compact", _maybe_compact)
+    run_config = RunConfig(model=ROOT, model_provider=MagicMock())
+
+    await execution._compact_session(MagicMock(), MagicMock(), run_config, force=False)
+
+    assert seen["provider"] is run_config.model_provider

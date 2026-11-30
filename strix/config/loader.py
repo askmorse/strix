@@ -32,6 +32,8 @@ _cached: Settings | None = None
 # changes any of them, the stored values of the others no longer belong together
 # and are dropped rather than mixed with the new value.
 _LINKED_LLM_FIELDS = ("model", "api_key", "api_base")
+# Dropped with that connection, but changing one leaves the connection in place.
+_LLM_CONNECTION_DEPENDENT_FIELDS = ("root_model",)
 
 
 def load_settings() -> Settings:
@@ -175,6 +177,8 @@ def _drop_stale_llm_connection(env_block: dict[str, Any]) -> dict[str, Any]:
     if not changed:
         return env_block
     stale = {alias for aliases in linked_aliases for alias in aliases}
+    for name in _LLM_CONNECTION_DEPENDENT_FIELDS:
+        stale.update(alias.upper() for alias in _aliases_for(LlmSettings.model_fields[name]))
     return {k: v for k, v in env_block.items() if k not in stale}
 
 

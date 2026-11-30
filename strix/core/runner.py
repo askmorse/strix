@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import io
 import json
 import logging
@@ -24,6 +25,8 @@ from strix.config.models import (
     configure_sdk_api_route,
     configure_sdk_model_defaults,
     model_supports_images,
+    provider_for_model,
+    resolve_root_model,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
@@ -37,6 +40,8 @@ from strix.core.execution import (
     spawn_child_agent as start_child_agent,
 )
 from strix.core.hooks import (
+    LLM_MODEL_KEY,
+    SUBAGENT_CONTEXT_KEY,
     SUBAGENT_TURN_LIMITS_KEY,
     BudgetExceededError,
     ReportUsageHooks,
@@ -63,6 +68,7 @@ from strix.tools.reporting.tool import create_vulnerability_report
 
 
 if TYPE_CHECKING:
+    from agents import ModelSettings
     from agents.memory import SQLiteSession
     from agents.result import RunResultBase
     from agents.tool import Tool
@@ -225,6 +231,7 @@ async def run_strix_scan(
     max_budget_usd: float | None = None,
     budget_policy: BudgetPolicy = "stop",
     model: str | None = None,
+    root_model: str | None = None,
     cleanup_on_exit: bool = True,
     event_sink: StreamEventSink | None = None,
     root_instructions_override: str | None = None,
@@ -266,6 +273,8 @@ async def run_strix_scan(
     ``create_vulnerability_report``.
     ``coverage_tools=False`` drops the coverage ledger tools and their prompt
     rules from every agent.
+    ``root_model`` (default ``STRIX_ROOT_LLM``) runs the root agent alone on
+    another model; sub-agents stay on ``model``.
     ``subagent_turn_limits`` maps a skill name to a soft turn limit for sub-agents
     spawned with that skill (the largest applies). Agents are warned 10 turns
     before it and reminded past it, but never stopped.
@@ -311,6 +320,7 @@ async def run_strix_scan(
     ):
         configure_sdk_api_route(resolved_model, settings)
     logger.info("LLM model resolved: %s", resolved_model)
+    resolved_root_model = resolve_root_model(resolved_model, settings, root_model)
     chat_completions_tools = uses_chat_completions_tool_schema(resolved_model, settings)
     strict_tool_schemas = supports_strict_tool_schemas(resolved_model)
     if not strict_tool_schemas:
@@ -318,6 +328,12 @@ async def run_strix_scan(
     supports_images = model_supports_images(resolved_model)
     if not supports_images:
         logger.info("Leaving out image tools: %s does not accept images", resolved_model)
+    # The root's model may differ in tool-schema dialect and image input.
+    root_llm = resolved_root_model or resolved_model
+    logger.info("Root agent model: %s", root_llm)
+    root_chat_completions_tools = uses_chat_completions_tool_schema(root_llm, settings)
+    root_strict_tool_schemas = supports_strict_tool_schemas(root_llm)
+    root_supports_images = model_supports_images(root_llm)
 
     if budget_policy not in ("stop", "pause"):
         raise ValueError(f"unknown budget_policy: {budget_policy!r}")
@@ -422,26 +438,37 @@ async def run_strix_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-        model_settings = make_model_settings(
-            settings.llm.reasoning_effort,
-            model_name=resolved_model,
-            force_required_tool_choice=settings.llm.force_required_tool_choice,
-            parallel_tool_calls=settings.llm.parallel_tool_calls,
-            request_timeout=settings.llm.timeout,
-            prompt_cache=settings.llm.prompt_cache,
-            extra_headers=settings.llm.extra_headers,
-            extra_body=settings.llm.extra_body,
-        )
+
+        def model_settings_for(model_name: str) -> ModelSettings:
+            return make_model_settings(
+                settings.llm.reasoning_effort,
+                model_name=model_name,
+                force_required_tool_choice=settings.llm.force_required_tool_choice,
+                parallel_tool_calls=settings.llm.parallel_tool_calls,
+                request_timeout=settings.llm.timeout,
+                prompt_cache=settings.llm.prompt_cache,
+                extra_headers=settings.llm.extra_headers,
+                extra_body=settings.llm.extra_body,
+            )
+
         run_config = RunConfig(
             model=resolved_model,
             model_provider=StrixProvider(),
-            model_settings=model_settings,
+            model_settings=model_settings_for(resolved_model),
             sandbox=SandboxRunConfig(client=bundle["client"], session=bundle["session"]),
             trace_include_sensitive_data=False,
             # A hallucinated tool name is a recoverable model mistake, not a scan-ending
             # error: hand it back as a tool result so the agent can correct itself.
             tool_not_found_behavior="return_error_to_model",
         )
+        root_run_config = run_config
+        if resolved_root_model:
+            root_run_config = dataclasses.replace(
+                run_config,
+                model=root_llm,
+                model_provider=provider_for_model(root_llm, settings),
+                model_settings=model_settings_for(root_llm),
+            )
         hooks = ReportUsageHooks(
             model=resolved_model,
             max_budget_usd=max_budget_usd,
@@ -524,7 +551,7 @@ async def run_strix_scan(
             interactive=interactive,
             parallel_tool_calls=settings.llm.parallel_tool_calls,
             system_prompt_context=root_context,
-            supports_images=supports_images,
+            supports_images=root_supports_images,
             report_tool=report_tool.name,
             coverage_tools=coverage_tools,
             replace_scan_prompt=replace_root_scan_prompt,
@@ -539,11 +566,11 @@ async def run_strix_scan(
             is_diff_scoped=is_diff_scoped,
             interactive=interactive,
             parallel_tool_calls=settings.llm.parallel_tool_calls,
-            chat_completions_tools=chat_completions_tools,
-            strict_tool_schemas=strict_tool_schemas,
+            chat_completions_tools=root_chat_completions_tools,
+            strict_tool_schemas=root_strict_tool_schemas,
             system_prompt_context=root_context,
             instructions_override=root_instructions,
-            supports_images=supports_images,
+            supports_images=root_supports_images,
             finish_tool=root_finish_tool,
             report_tool=report_tool,
             coverage_tools=coverage_tools,
@@ -597,7 +624,12 @@ async def run_strix_scan(
             "spawn_child_agent": spawn_child_agent,
             "scan_targets": build_scan_targets(scan_config),
             "max_context_images": settings.runtime.max_context_images,
-            "supports_images": supports_images,
+            "supports_images": root_supports_images,
+            LLM_MODEL_KEY: root_llm,
+            SUBAGENT_CONTEXT_KEY: {
+                LLM_MODEL_KEY: resolved_model,
+                "supports_images": supports_images,
+            },
             "coverage_tools": coverage_tools,
             SUBAGENT_TURN_LIMITS_KEY: dict(subagent_turn_limits or {}),
         }
@@ -651,7 +683,7 @@ async def run_strix_scan(
         result = await run_agent_loop(
             agent=root_agent,
             initial_input=initial_input,
-            run_config=run_config,
+            run_config=root_run_config,
             context=context,
             max_turns=max_turns,
             coordinator=coordinator,

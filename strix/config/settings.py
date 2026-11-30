@@ -30,6 +30,8 @@ class LlmSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
     model: str | None = Field(default=None, alias="STRIX_LLM")
+    # The root agent's own model; sub-agents stay on ``STRIX_LLM``.
+    root_model: str | None = Field(default=None, alias="STRIX_ROOT_LLM")
     api_type: ApiType | None = Field(
         default=None,
         validation_alias=AliasChoices("STRIX_API_TYPE", "STRIX_FORCE_API"),
