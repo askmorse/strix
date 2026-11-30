@@ -27,8 +27,6 @@ from strix.config.models import (
     configure_sdk_model_defaults,
     model_supports_images,
     resolve_root_model,
-    root_model_provider,
-    root_route_settings,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
@@ -322,7 +320,7 @@ async def run_strix_scan(
     ):
         configure_sdk_api_route(resolved_model, settings)
     logger.info("LLM model resolved: %s", resolved_model)
-    resolved_root_model = resolve_root_model(resolved_model, settings, root_model)
+    root = resolve_root_model(resolved_model, settings, root_model)
     chat_completions_tools = uses_chat_completions_tool_schema(resolved_model, settings)
     strict_tool_schemas = supports_strict_tool_schemas(resolved_model)
     if not strict_tool_schemas:
@@ -331,11 +329,9 @@ async def run_strix_scan(
     if not supports_images:
         logger.info("Leaving out image tools: %s does not accept images", resolved_model)
     # The root's model may differ in tool-schema dialect and image input.
-    root_llm = resolved_root_model or resolved_model
+    root_llm = root.name if root else resolved_model
     logger.info("Root agent model: %s", root_llm)
-    root_chat_completions_tools = uses_chat_completions_tool_schema(
-        root_llm, root_route_settings(settings) if resolved_root_model else settings
-    )
+    root_chat_completions_tools = root.chat_completions_tools if root else chat_completions_tools
     root_strict_tool_schemas = supports_strict_tool_schemas(root_llm)
     root_supports_images = model_supports_images(root_llm)
 
@@ -465,15 +461,15 @@ async def run_strix_scan(
             tool_not_found_behavior="return_error_to_model",
         )
         root_run_config = run_config
-        if resolved_root_model:
-            root_provider = root_model_provider(root_llm, settings)
-            extra_headers, extra_body = root_provider.request_extras or (None, None)
+        if root:
             root_run_config = dataclasses.replace(
                 run_config,
-                model=root_llm,
-                model_provider=root_provider,
+                model=root.name,
+                model_provider=root.provider(),
                 model_settings=model_settings_for(
-                    model_name=root_llm, extra_headers=extra_headers, extra_body=extra_body
+                    model_name=root.name,
+                    extra_headers=root.extra_headers,
+                    extra_body=root.extra_body,
                 ),
             )
         hooks = ReportUsageHooks(

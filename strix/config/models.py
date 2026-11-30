@@ -11,6 +11,7 @@ import os
 import time
 import uuid
 from collections.abc import AsyncGenerator
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from agents import (
@@ -565,10 +566,16 @@ class StrixProvider(MultiProvider):
     so users type ``deepseek/deepseek-chat`` rather than
     ``litellm/deepseek/deepseek-chat``.
 
-    ``api_key``/``base_url`` bind every route this provider resolves to one
-    endpoint, for a secondary model (the dedupe judge) whose endpoint differs
-    from the main model's process-wide defaults. ``use_responses`` picks the
-    OpenAI route for a second model (the root agent's).
+    With no arguments it uses the key, base URL and API that
+    :func:`configure_sdk_model_defaults` set process-wide for the main model.
+    The arguments are for a second model that differs from it (the dedupe
+    judge, the root agent):
+
+    - ``api_key``/``base_url``: that model's own endpoint.
+    - ``use_responses``: True for the Responses API, False for chat completions.
+    - ``request_extras``: that model's ``(extra headers, extra body)``. The
+      provider does not send them; it holds them for code that builds its own
+      request settings from a provider (compaction).
     """
 
     def __init__(
@@ -586,9 +593,9 @@ class StrixProvider(MultiProvider):
             from agents.models.openai_provider import shared_http_client
             from openai import AsyncOpenAI
 
-            # Built here because the SDK prefers a registered default client,
-            # which LLM_EXTRA_HEADERS installs with the main key, over a key or
-            # base passed to the provider.
+            # The SDK ignores a key or base URL passed to a provider once a
+            # default client is registered, and LLM_EXTRA_HEADERS registers one
+            # for the main model. Passing our own client avoids that.
             client = AsyncOpenAI(
                 api_key=api_key or _openai_shared.get_default_openai_key() or "not-needed",
                 base_url=base_url,
@@ -596,8 +603,9 @@ class StrixProvider(MultiProvider):
             )
         super().__init__(
             openai_client=client,
-            # Without an explicit route, a custom endpoint is OpenAI-compatible,
-            # i.e. chat completions; the global default is the main model's.
+            # The caller's choice wins. Otherwise a custom endpoint is assumed to
+            # speak chat completions, and no endpoint means the SDK's global
+            # default, which is set for the main model.
             openai_use_responses=(
                 use_responses if use_responses is not None else (False if base_url else None)
             ),
@@ -605,7 +613,6 @@ class StrixProvider(MultiProvider):
         )
         self._override_api_key = api_key
         self._override_base_url = base_url
-        # The extra headers and body fields of the connection this provider is for.
         self.request_extras = request_extras
 
     def _create_fallback_provider(self, prefix: str) -> ModelProvider:
@@ -754,49 +761,6 @@ def configure_sdk_api_route(model_name: str, settings: Settings) -> None:
     set_default_openai_api(api_type)
 
 
-def resolve_root_model(main_model: str, settings: Settings, override: str | None = None) -> str:
-    """The root agent's model when it differs from ``main_model``, else ``""``."""
-    name = (override or settings.llm.root_model or "").strip()
-    return "" if name == main_model.strip() else name
-
-
-def root_route_settings(settings: Settings) -> Settings:
-    """``settings`` with ``STRIX_ROOT_API_TYPE``, when set, as the API route choice."""
-    llm = settings.llm
-    if llm.root_api_type is None:
-        return settings
-    update = {"api_type": llm.root_api_type}
-    return settings.model_copy(update={"llm": llm.model_copy(update=update)})
-
-
-def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
-    """Provider for the root model: its own OpenAI route and, if set, its own endpoint.
-
-    With a ``ROOT_LLM_API_KEY``/``ROOT_LLM_API_BASE``, or when only one of the two
-    models is a ``chatgpt/`` model, the root has its own connection and gets the
-    ``ROOT_LLM_EXTRA_*`` fields, never the main model's. A ``chatgpt/`` root
-    always uses the subscription, like ``STRIX_LLM``.
-    """
-    llm = settings.llm
-    subscription = bool(codex.subscription_model(model_name))
-    own = bool(llm.root_api_key or llm.root_api_base) or subscription != bool(
-        codex.subscription_model(llm.model)
-    )
-    extras = (
-        (llm.root_extra_headers, llm.root_extra_body)
-        if own
-        else (llm.extra_headers, llm.extra_body)
-    )
-    if subscription:
-        return StrixProvider(request_extras=extras)
-    return StrixProvider(
-        api_key=(llm.root_api_key or "").strip() or None,
-        base_url=(llm.root_api_base or "").strip() or None,
-        use_responses=resolve_api_type(model_name, root_route_settings(settings)) == "responses",
-        request_extras=extras,
-    )
-
-
 _RESPONSES_ENDPOINT = "/v1/responses"
 
 
@@ -807,8 +771,12 @@ def resolve_api_type(model_name: str, settings: Settings) -> ApiType:
     when LiteLLM's catalog lists ``/v1/responses`` for it, chat completions for
     everything else.
     """
-    if settings.llm.api_type is not None:
-        return settings.llm.api_type
+    return _api_type(model_name, settings.llm.api_type)
+
+
+def _api_type(model_name: str, forced: ApiType | None) -> ApiType:
+    if forced is not None:
+        return forced
     if _RESPONSES_ENDPOINT in _catalog_supported_endpoints(model_name):
         return "responses"
     return "chat_completions"
@@ -818,6 +786,81 @@ def _catalog_supported_endpoints(model_name: str) -> list[str]:
     entry = _catalog_entry(model_name)
     endpoints = entry.get("supported_endpoints") if entry else None
     return [str(e) for e in endpoints] if isinstance(endpoints, list) else []
+
+
+@dataclass(frozen=True)
+class RootModel:
+    """The root agent's model and how to reach it, when it is not the main model.
+
+    The main model is reached through process-wide defaults that
+    :func:`configure_sdk_model_defaults` installs once. Whatever differs for the
+    root's model cannot go there, so it is held here and handed to the SDK for
+    the root agent's run alone. Build one with :func:`resolve_root_model`.
+    """
+
+    name: str
+    # Its own endpoint. None means the main model's key or base URL.
+    api_key: str | None
+    base_url: str | None
+    # The API its requests use on an OpenAI-style route.
+    api_type: ApiType
+    # Sent with every request to it.
+    extra_headers: dict[str, str] | None
+    extra_body: dict[str, Any] | None
+
+    @property
+    def chat_completions_tools(self) -> bool:
+        """Whether its tools must be sent as JSON function tools."""
+        return _chat_completions_tool_schema(self.name, self.api_type)
+
+    def provider(self) -> StrixProvider:
+        """The provider the SDK calls this model through."""
+        return StrixProvider(
+            api_key=self.api_key,
+            base_url=self.base_url,
+            use_responses=self.api_type == "responses",
+            request_extras=(self.extra_headers, self.extra_body),
+        )
+
+
+def resolve_root_model(
+    main_model: str, settings: Settings, override: str | None = None
+) -> RootModel | None:
+    """The root agent's model, or None when the root runs on ``main_model``.
+
+    ``override`` is used in place of ``STRIX_ROOT_LLM``.
+    """
+    llm = settings.llm
+    name = (override or llm.root_model or "").strip()
+    if not name or name == main_model.strip():
+        return None
+
+    # A chatgpt/ model is called through the ChatGPT subscription, which takes
+    # no key or base URL.
+    subscription = bool(codex.subscription_model(name))
+    api_key = None if subscription else (llm.root_api_key or "").strip() or None
+    base_url = None if subscription else (llm.root_api_base or "").strip() or None
+
+    # The root shares the main model's extra headers and body only when it also
+    # shares its connection: no ROOT_LLM_API_KEY or ROOT_LLM_API_BASE, and both
+    # models on the subscription or neither.
+    shares_connection = not (llm.root_api_key or llm.root_api_base) and subscription == bool(
+        codex.subscription_model(llm.model)
+    )
+    if shares_connection:
+        extra_headers, extra_body = llm.extra_headers, llm.extra_body
+    else:
+        extra_headers, extra_body = llm.root_extra_headers, llm.root_extra_body
+
+    return RootModel(
+        name=name,
+        api_key=api_key,
+        base_url=base_url,
+        # STRIX_ROOT_API_TYPE, else STRIX_API_TYPE, else what the model supports.
+        api_type=_api_type(name, llm.root_api_type or llm.api_type),
+        extra_headers=extra_headers,
+        extra_body=extra_body,
+    )
 
 
 def _mirror_api_key_to_provider_env(model_name: str | None, api_key: str) -> None:
@@ -1049,12 +1092,16 @@ def _configure_litellm_default(name: str, value: str) -> None:
 
 def uses_chat_completions_tool_schema(model_name: str, settings: Settings) -> bool:
     """Return whether the resolved SDK route can only receive JSON function tools."""
+    return _chat_completions_tool_schema(model_name, resolve_api_type(model_name, settings))
+
+
+def _chat_completions_tool_schema(model_name: str, api_type: ApiType) -> bool:
     if codex.subscription_model(model_name):
         return False
     model = model_name.strip().lower()
     if "/" in model and not model.startswith("openai/"):
         return True
-    return resolve_api_type(model_name, settings) == "chat_completions"
+    return api_type == "chat_completions"
 
 
 def supports_strict_tool_schemas(model_name: str) -> bool:

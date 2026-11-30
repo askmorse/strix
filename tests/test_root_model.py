@@ -12,11 +12,9 @@ from agents.usage import Usage
 from openai import AsyncOpenAI
 
 from strix.config.models import (
+    RootModel,
     resolve_api_type,
     resolve_root_model,
-    root_model_provider,
-    root_route_settings,
-    uses_chat_completions_tool_schema,
 )
 from strix.config.settings import LlmSettings, Settings
 from strix.core import execution
@@ -40,14 +38,20 @@ def _settings(root_model: str | None) -> Settings:
     return Settings(llm=LlmSettings(STRIX_LLM=MAIN, STRIX_ROOT_LLM=root_model))
 
 
+def _root(settings: Settings, name: str = ROOT) -> RootModel:
+    root = resolve_root_model(settings.llm.model or "", settings, name)
+    assert root is not None
+    return root
+
+
 @pytest.mark.parametrize("configured", [None, "", "  ", MAIN, f" {MAIN} "])
 def test_no_second_model_means_no_separate_root_model(configured: str | None) -> None:
-    assert resolve_root_model(MAIN, _settings(configured)) == ""
+    assert resolve_root_model(MAIN, _settings(configured)) is None
 
 
 def test_a_root_model_is_resolved_and_an_override_wins() -> None:
-    assert resolve_root_model(MAIN, _settings(f" {ROOT} ")) == ROOT
-    assert resolve_root_model(MAIN, _settings(ROOT), "openai/other") == "openai/other"
+    assert _root(_settings(f" {ROOT} "), "").name == ROOT
+    assert _root(_settings(ROOT), "openai/other").name == "openai/other"
 
 
 @pytest.mark.parametrize(
@@ -76,13 +80,14 @@ def test_root_has_its_own_connection_with_credentials_or_another_auth_kind(
         )
     )
 
-    provider = root_model_provider(root, settings)
+    resolved = _root(settings, root)
 
     expected = ({"X-Root": "1"}, None) if own else ({"X-Main": "1"}, {"main": 1})
-    assert provider.request_extras == expected
+    assert (resolved.extra_headers, resolved.extra_body) == expected
+    assert resolved.provider().request_extras == expected
     if not root.startswith("chatgpt/"):
-        assert provider._override_api_key == (key.strip() if key else None)
-        assert provider._override_base_url == base
+        assert resolved.api_key == (key.strip() if key else None)
+        assert resolved.base_url == base
 
 
 @pytest.mark.parametrize(
@@ -108,14 +113,13 @@ def test_root_client_and_root_tools_use_the_same_api_route(
         )
     )
 
-    model: Any = root_model_provider(ROOT, settings).get_model(ROOT)
+    root = _root(settings)
+    model: Any = root.provider().get_model(ROOT)
     while hasattr(model, "_inner"):
         model = model._inner
 
     assert isinstance(model, expected)
-    assert uses_chat_completions_tool_schema(ROOT, root_route_settings(settings)) is (
-        expected is OpenAIChatCompletionsModel
-    )
+    assert root.chat_completions_tools is (expected is OpenAIChatCompletionsModel)
     # The scan model's route is untouched by the root's.
     assert resolve_api_type(MAIN, settings) == (api_type or "responses")
 
@@ -189,7 +193,7 @@ def test_root_key_is_used_even_when_the_main_headers_registered_a_default_client
     monkeypatch.setattr(_openai_shared, "_default_openai_client", main_client)
     settings = Settings(llm=LlmSettings(STRIX_LLM=MAIN, ROOT_LLM_API_KEY="root-key"))
 
-    model: Any = root_model_provider(ROOT, settings).get_model(ROOT)
+    model: Any = _root(settings).provider().get_model(ROOT)
     while hasattr(model, "_inner"):
         model = model._inner
 

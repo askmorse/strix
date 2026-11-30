@@ -114,7 +114,6 @@ async def preflight_model_connection(
         StrixProvider,
         configure_sdk_model_defaults,
         resolve_root_model,
-        root_model_provider,
     )
 
     resolved_settings = load_settings() if settings is None else settings
@@ -130,23 +129,21 @@ async def preflight_model_connection(
         api_base_setting="LLM_API_BASE",
     )
 
-    root_model = resolve_root_model(model_name, resolved_settings)
-    if not root_model:
+    root = resolve_root_model(model_name, resolved_settings)
+    if root is None:
         return
     llm = resolved_settings.llm
-    provider = root_model_provider(root_model, resolved_settings)
-    extra_headers, extra_body = provider.request_extras or (None, None)
     try:
         await preflight_request(
-            provider.get_model(root_model),
-            model_name=root_model,
-            extra_headers=extra_headers,
-            extra_body=extra_body,
+            root.provider().get_model(root.name),
+            model_name=root.name,
+            extra_headers=root.extra_headers,
+            extra_body=root.extra_body,
             timeout=llm.preflight_timeout,
             api_base_setting="ROOT_LLM_API_BASE" if llm.root_api_base else "LLM_API_BASE",
         )
     except Exception as exc:
-        raise ModelConnectionError(root_model, exc) from exc
+        raise ModelConnectionError(root.name, exc) from exc
 
 
 async def preflight_request(
