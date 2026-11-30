@@ -6,13 +6,14 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import pytest
-from agents import RunConfig
+from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel, RunConfig
 from agents.usage import Usage
 
 from strix.config.models import (
     resolve_root_model,
     root_has_own_connection,
     root_model_provider,
+    uses_chat_completions_tool_schema,
 )
 from strix.config.settings import LlmSettings, Settings
 from strix.core import execution
@@ -78,6 +79,33 @@ def test_root_provider_is_bound_to_the_root_credentials() -> None:
     assert provider._override_api_key == "root-key"
     assert provider._override_base_url == "https://root.example/v1"
     assert root_model_provider(ROOT, _settings(ROOT))._override_api_key is None
+
+
+@pytest.mark.parametrize(
+    ("api_type", "expected"),
+    [(None, OpenAIResponsesModel), ("chat_completions", OpenAIChatCompletionsModel)],
+)
+def test_root_base_url_does_not_change_the_route_the_root_tools_are_built_for(
+    api_type: Any, expected: type
+) -> None:
+    """The runner picks the root's tool schemas from the same route."""
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM=MAIN,
+            STRIX_API_TYPE=api_type,
+            ROOT_LLM_API_KEY="root-key",
+            ROOT_LLM_API_BASE="https://root.example/v1",
+        )
+    )
+
+    model: Any = root_model_provider(ROOT, settings).get_model(ROOT)
+    while hasattr(model, "_inner"):
+        model = model._inner
+
+    assert isinstance(model, expected)
+    assert uses_chat_completions_tool_schema(ROOT, settings) is (
+        expected is OpenAIChatCompletionsModel
+    )
 
 
 @pytest.mark.asyncio

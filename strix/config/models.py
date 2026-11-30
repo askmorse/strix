@@ -582,9 +582,11 @@ class StrixProvider(MultiProvider):
         super().__init__(
             openai_api_key=api_key,
             openai_base_url=base_url,
-            # A custom endpoint is OpenAI-compatible, i.e. chat completions; the
-            # global default is the main model's and may say otherwise.
-            openai_use_responses=False if base_url else use_responses,
+            # Without an explicit route, a custom endpoint is OpenAI-compatible,
+            # i.e. chat completions; the global default is the main model's.
+            openai_use_responses=(
+                use_responses if use_responses is not None else (False if base_url else None)
+            ),
             **kwargs,
         )
         self._override_api_key = api_key
