@@ -577,11 +577,25 @@ class StrixProvider(MultiProvider):
         api_key: str | None = None,
         base_url: str | None = None,
         use_responses: bool | None = None,
+        request_extras: tuple[dict[str, str] | None, dict[str, Any] | None] | None = None,
         **kwargs: Any,
     ) -> None:
+        client = None
+        if api_key or base_url:
+            from agents.models import _openai_shared
+            from agents.models.openai_provider import shared_http_client
+            from openai import AsyncOpenAI
+
+            # Built here because the SDK prefers a registered default client,
+            # which LLM_EXTRA_HEADERS installs with the main key, over a key or
+            # base passed to the provider.
+            client = AsyncOpenAI(
+                api_key=api_key or _openai_shared.get_default_openai_key() or "not-needed",
+                base_url=base_url,
+                http_client=shared_http_client(),
+            )
         super().__init__(
-            openai_api_key=api_key,
-            openai_base_url=base_url,
+            openai_client=client,
             # Without an explicit route, a custom endpoint is OpenAI-compatible,
             # i.e. chat completions; the global default is the main model's.
             openai_use_responses=(
@@ -591,6 +605,8 @@ class StrixProvider(MultiProvider):
         )
         self._override_api_key = api_key
         self._override_base_url = base_url
+        # The extra headers and body fields of the connection this provider is for.
+        self.request_extras = request_extras
 
     def _create_fallback_provider(self, prefix: str) -> ModelProvider:
         if prefix == "litellm" and (self._override_api_key or self._override_base_url):
@@ -758,14 +774,24 @@ def root_has_own_connection(model_name: str, settings: Settings) -> bool:
 
 
 def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
-    """Provider for the root model: its own OpenAI route and, if set, its own endpoint."""
-    if codex.subscription_model(model_name):
-        return StrixProvider()
+    """Provider for the root model: its own OpenAI route and, if set, its own endpoint.
+
+    A ``chatgpt/`` root always uses the subscription, like ``STRIX_LLM``.
+    """
     llm = settings.llm
+    own = root_has_own_connection(model_name, settings)
+    extras = (
+        (llm.root_extra_headers, llm.root_extra_body)
+        if own
+        else (llm.extra_headers, llm.extra_body)
+    )
+    if codex.subscription_model(model_name):
+        return StrixProvider(request_extras=extras)
     return StrixProvider(
         api_key=(llm.root_api_key or "").strip() or None,
         base_url=(llm.root_api_base or "").strip() or None,
         use_responses=resolve_api_type(model_name, settings) == "responses",
+        request_extras=extras,
     )
 
 

@@ -8,6 +8,7 @@ from typing import Any
 from agents.usage import Usage, deserialize_usage, serialize_usage
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from strix.config import codex
 from strix.config.loader import load_settings
 from strix.report.pricing import resolve_litellm_model
 
@@ -97,7 +98,8 @@ class LLMUsageLedger:
         if model:
             metadata["model"] = model
 
-        if not self.zero_cost:
+        # A subscription model's calls are free even when the other model is metered.
+        if not self.zero_cost and not codex.subscription_model(model):
             estimated = _estimate_litellm_cost(usage, model)
             if estimated:
                 self._estimated_cost += estimated
@@ -153,9 +155,19 @@ class LLMUsageLedger:
         return _round_cost(self._observed_cost if self._has_observed_cost else self._estimated_cost)
 
     def _configured_agent_cost(self, agent_id: str, model: str | None, prices: Prices) -> float:
-        if self._agent_metadata.get(agent_id, {}).get("model") == model:
+        agent_model = self._agent_metadata.get(agent_id, {}).get("model")
+        if codex.subscription_model(agent_model):
+            return 0.0
+        if agent_model == model:
             return _configured_usage_cost(self._agent_usage[agent_id], prices)
-        return self._agent_estimated_cost.get(agent_id, 0.0)
+        estimated = self._agent_estimated_cost.get(agent_id, 0.0)
+        if estimated or not self._has_observed_cost:
+            return estimated
+        # LiteLLM cannot price this agent's model, so it gets its token share of
+        # what the providers reported; a zero would let it run past the budget.
+        tokens = {aid: _resolve_total_tokens(u) for aid, u in self._agent_usage.items()}
+        total = sum(tokens.values())
+        return self._observed_cost * tokens[agent_id] / total if total else 0.0
 
     def to_record(self) -> dict[str, Any]:
         record = serialize_usage(self._total_usage)

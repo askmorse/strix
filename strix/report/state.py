@@ -222,7 +222,11 @@ class ReportState:
 
         self._llm_usage = LLMUsageLedger()
         self._telemetry_llm_usage_baseline: dict[str, Any] = {}
-        auth_mode = codex.auth_mode(load_settings().llm.model)
+        # Free only when every model is on the subscription: a metered root or
+        # scan model still has a cost to track and a budget to enforce.
+        llm = load_settings().llm
+        models = (llm.model, llm.root_model or llm.model)
+        auth_mode = "subscription" if all(map(codex.subscription_model, models)) else "api_key"
         self._llm_usage.zero_cost = auth_mode == "subscription"
         self.run_record: dict[str, Any] = {
             "run_id": self.run_id,

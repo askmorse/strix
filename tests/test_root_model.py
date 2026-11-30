@@ -7,7 +7,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel, RunConfig
+from agents.models import _openai_shared
 from agents.usage import Usage
+from openai import AsyncOpenAI
 
 from strix.config.models import (
     resolve_root_model,
@@ -20,6 +22,9 @@ from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.core.execution import spawn_child_agent
 from strix.core.hooks import LLM_MODEL_KEY, SUBAGENT_CONTEXT_KEY, ReportUsageHooks
+from strix.llm import compaction
+from strix.report import usage as usage_module
+from strix.report.usage import LLMUsageLedger
 
 
 if TYPE_CHECKING:
@@ -168,6 +173,86 @@ async def test_usage_is_recorded_against_the_model_the_agent_ran_on(
         await ReportUsageHooks(model=MAIN).on_llm_end(ctx, MagicMock(), MagicMock(usage=Usage()))
 
     assert state.record_sdk_usage.call_args.kwargs["model"] == expected
+
+
+def test_root_key_is_used_even_when_the_main_headers_registered_a_default_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    main_client = AsyncOpenAI(api_key="main-key", base_url="https://main.example/v1")
+    monkeypatch.setattr(_openai_shared, "_default_openai_client", main_client)
+    settings = Settings(llm=LlmSettings(STRIX_LLM=MAIN, ROOT_LLM_API_KEY="root-key"))
+
+    model: Any = root_model_provider(ROOT, settings).get_model(ROOT)
+    while hasattr(model, "_inner"):
+        model = model._inner
+
+    assert model._client.api_key == "root-key"
+
+
+@pytest.mark.parametrize(
+    ("root_key", "expected"),
+    [(None, ({"X-Main": "1"}, {"main": 1})), ("root-key", ({"X-Root": "1"}, None))],
+)
+def test_root_provider_carries_its_connections_headers_and_body(
+    root_key: str | None, expected: tuple[Any, Any]
+) -> None:
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM=MAIN,
+            LLM_EXTRA_HEADERS={"X-Main": "1"},
+            LLM_EXTRA_BODY={"main": 1},
+            ROOT_LLM_API_KEY=root_key,
+            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
+        )
+    )
+
+    assert root_model_provider(ROOT, settings).request_extras == expected
+
+
+@pytest.mark.asyncio
+async def test_compaction_sends_the_providers_headers_and_body(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: dict[str, Any] = {}
+
+    def _make_model_settings(*_args: Any, **kwargs: Any) -> Any:
+        sent.update(kwargs)
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(compaction, "load_settings", lambda: _settings(ROOT))
+    monkeypatch.setattr(compaction, "make_model_settings", _make_model_settings)
+    provider = MagicMock(request_extras=({"X-Root": "1"}, {"root": 1}))
+
+    with pytest.raises(RuntimeError, match="stop"):
+        await compaction._summarize(ROOT, "prompt", 10, provider)
+
+    assert (sent["extra_headers"], sent["extra_body"]) == ({"X-Root": "1"}, {"root": 1})
+
+
+def test_a_metered_model_is_costed_next_to_a_subscription_model() -> None:
+    ledger = LLMUsageLedger()
+    usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
+
+    ledger.record(agent_id="child", usage=usage, model="chatgpt/gpt-5")
+    assert ledger.total_cost == 0
+
+    ledger.record(agent_id="root", usage=usage, model=ROOT)
+    assert ledger.total_cost > 0
+
+
+def test_unpriced_root_gets_its_token_share_of_the_observed_cost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(usage_module, "_configured_prices", lambda: (MAIN, (1.0, 1.0, None)))
+    ledger = LLMUsageLedger()
+    usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
+    ledger.record(agent_id="child", usage=usage, model=MAIN)
+    ledger.record(agent_id="root", usage=usage, model="gateway/unpriced-model")
+    main_only = ledger.total_cost
+
+    ledger.record_observed_cost(4.0)
+
+    assert ledger.total_cost == pytest.approx(main_only + 2.0)
 
 
 @pytest.mark.asyncio
