@@ -32,8 +32,8 @@ _cached: Settings | None = None
 # changes any of them, the stored values of the others no longer belong together
 # and are dropped rather than mixed with the new value.
 _LINKED_LLM_FIELDS = ("model", "api_key", "api_base")
-# Changing the main connection above drops the saved root model, so one saved
-# for the old provider is not reused, but not the reverse.
+# Changing the main connection above drops the saved root model, but not the
+# reverse. This keeps a root model from the old provider from being reused.
 _LLM_CONNECTION_DEPENDENT_FIELDS = ("root_model",)
 
 
