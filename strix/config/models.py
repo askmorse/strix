@@ -790,31 +790,20 @@ def _catalog_supported_endpoints(model_name: str) -> list[str]:
 
 @dataclass(frozen=True)
 class RootModel:
-    """The root agent's model and how to reach it, when it is not the main model.
-
-    The main model is reached through process-wide defaults that
-    :func:`configure_sdk_model_defaults` installs once. Whatever differs for the
-    root's model cannot go there, so it is held here and handed to the SDK for
-    the root agent's run alone. Build one with :func:`resolve_root_model`.
-    """
+    """The root agent's model and its connection, when it is not the main model."""
 
     name: str
-    # Its own endpoint. None means the main model's key or base URL.
-    api_key: str | None
-    base_url: str | None
-    # The API its requests use on an OpenAI-style route.
+    api_key: str | None  # None: the main model's
+    base_url: str | None  # None: the main model's
     api_type: ApiType
-    # Sent with every request to it.
     extra_headers: dict[str, str] | None
     extra_body: dict[str, Any] | None
 
     @property
     def chat_completions_tools(self) -> bool:
-        """Whether its tools must be sent as JSON function tools."""
         return _chat_completions_tool_schema(self.name, self.api_type)
 
     def provider(self) -> StrixProvider:
-        """The provider the SDK calls this model through."""
         return StrixProvider(
             api_key=self.api_key,
             base_url=self.base_url,
@@ -826,40 +815,25 @@ class RootModel:
 def resolve_root_model(
     main_model: str, settings: Settings, override: str | None = None
 ) -> RootModel | None:
-    """The root agent's model, or None when the root runs on ``main_model``.
-
-    ``override`` is used in place of ``STRIX_ROOT_LLM``.
-    """
+    """The root agent's model, or None when the root runs on ``main_model``."""
     llm = settings.llm
     name = (override or llm.root_model or "").strip()
     if not name or name == main_model.strip():
         return None
-
-    # A chatgpt/ model is called through the ChatGPT subscription, which takes
-    # no key or base URL.
+    # A chatgpt/ model uses the subscription, which takes no key or base URL.
     subscription = bool(codex.subscription_model(name))
-    api_key = None if subscription else (llm.root_api_key or "").strip() or None
-    base_url = None if subscription else (llm.root_api_base or "").strip() or None
-
-    # The root shares the main model's extra headers and body only when it also
-    # shares its connection: no ROOT_LLM_API_KEY or ROOT_LLM_API_BASE, and both
-    # models on the subscription or neither.
-    shares_connection = not (llm.root_api_key or llm.root_api_base) and subscription == bool(
+    # Its own endpoint, or a different kind of auth from the main model's, gives
+    # the root its own extra headers and body as well.
+    own = bool(llm.root_api_key or llm.root_api_base) or subscription != bool(
         codex.subscription_model(llm.model)
     )
-    if shares_connection:
-        extra_headers, extra_body = llm.extra_headers, llm.extra_body
-    else:
-        extra_headers, extra_body = llm.root_extra_headers, llm.root_extra_body
-
     return RootModel(
         name=name,
-        api_key=api_key,
-        base_url=base_url,
-        # STRIX_ROOT_API_TYPE, else STRIX_API_TYPE, else what the model supports.
+        api_key=None if subscription else (llm.root_api_key or "").strip() or None,
+        base_url=None if subscription else (llm.root_api_base or "").strip() or None,
         api_type=_api_type(name, llm.root_api_type or llm.api_type),
-        extra_headers=extra_headers,
-        extra_body=extra_body,
+        extra_headers=llm.root_extra_headers if own else llm.extra_headers,
+        extra_body=llm.root_extra_body if own else llm.extra_body,
     )
 
 
