@@ -14,7 +14,6 @@ from openai import AsyncOpenAI
 from strix.config.models import (
     resolve_api_type,
     resolve_root_model,
-    root_has_own_connection,
     root_model_provider,
     root_route_settings,
     uses_chat_completions_tool_schema,
@@ -55,7 +54,7 @@ def test_a_root_model_is_resolved_and_an_override_wins() -> None:
     ("main", "root", "key", "base", "own"),
     [
         (MAIN, ROOT, None, None, False),
-        (MAIN, ROOT, "root-key", None, True),
+        (MAIN, ROOT, " root-key ", None, True),
         (MAIN, ROOT, None, "https://root.example/v1", True),
         ("chatgpt/gpt-5", ROOT, None, None, True),
         (MAIN, "chatgpt/gpt-5", None, None, True),
@@ -65,27 +64,25 @@ def test_a_root_model_is_resolved_and_an_override_wins() -> None:
 def test_root_has_its_own_connection_with_credentials_or_another_auth_kind(
     main: str, root: str, key: str | None, base: str | None, own: bool
 ) -> None:
-    settings = Settings(
-        llm=LlmSettings(STRIX_LLM=main, ROOT_LLM_API_KEY=key, ROOT_LLM_API_BASE=base)
-    )
-
-    assert root_has_own_connection(root, settings) is own
-
-
-def test_root_provider_is_bound_to_the_root_credentials() -> None:
+    """Its own connection carries the root headers and body, never the main model's."""
     settings = Settings(
         llm=LlmSettings(
-            STRIX_LLM=MAIN,
-            ROOT_LLM_API_KEY=" root-key ",
-            ROOT_LLM_API_BASE="https://root.example/v1",
+            STRIX_LLM=main,
+            LLM_EXTRA_HEADERS={"X-Main": "1"},
+            LLM_EXTRA_BODY={"main": 1},
+            ROOT_LLM_API_KEY=key,
+            ROOT_LLM_API_BASE=base,
+            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
         )
     )
 
-    provider = root_model_provider(ROOT, settings)
+    provider = root_model_provider(root, settings)
 
-    assert provider._override_api_key == "root-key"
-    assert provider._override_base_url == "https://root.example/v1"
-    assert root_model_provider(ROOT, _settings(ROOT))._override_api_key is None
+    expected = ({"X-Root": "1"}, None) if own else ({"X-Main": "1"}, {"main": 1})
+    assert provider.request_extras == expected
+    if not root.startswith("chatgpt/"):
+        assert provider._override_api_key == (key.strip() if key else None)
+        assert provider._override_base_url == base
 
 
 @pytest.mark.parametrize(
@@ -197,26 +194,6 @@ def test_root_key_is_used_even_when_the_main_headers_registered_a_default_client
         model = model._inner
 
     assert model._client.api_key == "root-key"
-
-
-@pytest.mark.parametrize(
-    ("root_key", "expected"),
-    [(None, ({"X-Main": "1"}, {"main": 1})), ("root-key", ({"X-Root": "1"}, None))],
-)
-def test_root_provider_carries_its_connections_headers_and_body(
-    root_key: str | None, expected: tuple[Any, Any]
-) -> None:
-    settings = Settings(
-        llm=LlmSettings(
-            STRIX_LLM=MAIN,
-            LLM_EXTRA_HEADERS={"X-Main": "1"},
-            LLM_EXTRA_BODY={"main": 1},
-            ROOT_LLM_API_KEY=root_key,
-            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
-        )
-    )
-
-    assert root_model_provider(ROOT, settings).request_extras == expected
 
 
 @pytest.mark.asyncio

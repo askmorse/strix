@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import functools
 import io
 import json
 import logging
@@ -69,7 +70,6 @@ from strix.tools.reporting.tool import create_vulnerability_report
 
 
 if TYPE_CHECKING:
-    from agents import ModelSettings
     from agents.memory import SQLiteSession
     from agents.result import RunResultBase
     from agents.tool import Tool
@@ -442,28 +442,21 @@ async def run_strix_scan(
         is_diff_scoped = bool(isinstance(diff_scope, dict) and diff_scope.get("active"))
         skills = list(scan_config.get("skills") or [])
         root_task = build_root_task(scan_config)
-
-        def model_settings_for(
-            model_name: str,
-            extra_headers: dict[str, str] | None,
-            extra_body: dict[str, Any] | None,
-        ) -> ModelSettings:
-            return make_model_settings(
-                settings.llm.reasoning_effort,
-                model_name=model_name,
-                force_required_tool_choice=settings.llm.force_required_tool_choice,
-                parallel_tool_calls=settings.llm.parallel_tool_calls,
-                request_timeout=settings.llm.timeout,
-                prompt_cache=settings.llm.prompt_cache,
-                extra_headers=extra_headers,
-                extra_body=extra_body,
-            )
-
+        model_settings_for = functools.partial(
+            make_model_settings,
+            settings.llm.reasoning_effort,
+            force_required_tool_choice=settings.llm.force_required_tool_choice,
+            parallel_tool_calls=settings.llm.parallel_tool_calls,
+            request_timeout=settings.llm.timeout,
+            prompt_cache=settings.llm.prompt_cache,
+        )
         run_config = RunConfig(
             model=resolved_model,
             model_provider=StrixProvider(),
             model_settings=model_settings_for(
-                resolved_model, settings.llm.extra_headers, settings.llm.extra_body
+                model_name=resolved_model,
+                extra_headers=settings.llm.extra_headers,
+                extra_body=settings.llm.extra_body,
             ),
             sandbox=SandboxRunConfig(client=bundle["client"], session=bundle["session"]),
             trace_include_sensitive_data=False,
@@ -474,11 +467,14 @@ async def run_strix_scan(
         root_run_config = run_config
         if resolved_root_model:
             root_provider = root_model_provider(root_llm, settings)
+            extra_headers, extra_body = root_provider.request_extras or (None, None)
             root_run_config = dataclasses.replace(
                 run_config,
                 model=root_llm,
                 model_provider=root_provider,
-                model_settings=model_settings_for(root_llm, *(root_provider.request_extras or ())),
+                model_settings=model_settings_for(
+                    model_name=root_llm, extra_headers=extra_headers, extra_body=extra_body
+                ),
             )
         hooks = ReportUsageHooks(
             model=resolved_model,

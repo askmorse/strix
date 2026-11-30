@@ -270,6 +270,7 @@ def test_linked_llm_model_change_drops_stored_key_and_base(
             {
                 "env": {
                     "STRIX_LLM": "file-model",
+                    "STRIX_ROOT_LLM": "file-root-model",
                     "LLM_API_KEY": "file-key",
                     "LLM_API_BASE": "http://file-base",
                     "PERPLEXITY_API_KEY": "pplx",
@@ -285,38 +286,13 @@ def test_linked_llm_model_change_drops_stored_key_and_base(
     assert llm.model == "env-model"
     assert llm.api_key is None
     assert llm.api_base is None
+    assert llm.root_model is None
 
     loader.persist_current()
 
     assert json.loads(target.read_text(encoding="utf-8")) == {
         "env": {"STRIX_LLM": "env-model", "PERPLEXITY_API_KEY": "pplx"}
     }
-
-
-def test_llm_connection_change_drops_the_stored_root_model(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    target = tmp_path / "cli-config.json"
-    target.write_text(
-        json.dumps(
-            {
-                "env": {
-                    "STRIX_LLM": "file-model",
-                    "STRIX_ROOT_LLM": "file-root-model",
-                    "LLM_API_KEY": "file-key",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    loader.apply_config_override(target)
-    monkeypatch.setenv("STRIX_LLM", "env-model")
-
-    assert loader.load_settings().llm.root_model is None
-
-    loader.persist_current()
-
-    assert json.loads(target.read_text(encoding="utf-8")) == {"env": {"STRIX_LLM": "env-model"}}
 
 
 def test_root_model_change_keeps_the_stored_llm_connection(

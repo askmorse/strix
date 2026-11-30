@@ -760,42 +760,34 @@ def resolve_root_model(main_model: str, settings: Settings, override: str | None
     return "" if name == main_model.strip() else name
 
 
-def root_has_own_connection(model_name: str, settings: Settings) -> bool:
-    """Whether the root model is reached apart from ``STRIX_LLM``'s connection.
-
-    True with a ``ROOT_LLM_API_KEY``/``ROOT_LLM_API_BASE``, or when one of the two
-    models is a ChatGPT-subscription model and the other is not. The root then
-    gets ``ROOT_LLM_EXTRA_HEADERS``/``ROOT_LLM_EXTRA_BODY``, never the main model's.
-    """
-    llm = settings.llm
-    return bool(llm.root_api_key or llm.root_api_base) or bool(
-        codex.subscription_model(model_name)
-    ) != bool(codex.subscription_model(llm.model))
-
-
 def root_route_settings(settings: Settings) -> Settings:
     """``settings`` with ``STRIX_ROOT_API_TYPE``, when set, as the API route choice."""
-    api_type = settings.llm.root_api_type
-    if api_type is None:
+    llm = settings.llm
+    if llm.root_api_type is None:
         return settings
-    return settings.model_copy(
-        update={"llm": settings.llm.model_copy(update={"api_type": api_type})}
-    )
+    update = {"api_type": llm.root_api_type}
+    return settings.model_copy(update={"llm": llm.model_copy(update=update)})
 
 
 def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
     """Provider for the root model: its own OpenAI route and, if set, its own endpoint.
 
-    A ``chatgpt/`` root always uses the subscription, like ``STRIX_LLM``.
+    With a ``ROOT_LLM_API_KEY``/``ROOT_LLM_API_BASE``, or when only one of the two
+    models is a ``chatgpt/`` model, the root has its own connection and gets the
+    ``ROOT_LLM_EXTRA_*`` fields, never the main model's. A ``chatgpt/`` root
+    always uses the subscription, like ``STRIX_LLM``.
     """
     llm = settings.llm
-    own = root_has_own_connection(model_name, settings)
+    subscription = bool(codex.subscription_model(model_name))
+    own = bool(llm.root_api_key or llm.root_api_base) or subscription != bool(
+        codex.subscription_model(llm.model)
+    )
     extras = (
         (llm.root_extra_headers, llm.root_extra_body)
         if own
         else (llm.extra_headers, llm.extra_body)
     )
-    if codex.subscription_model(model_name):
+    if subscription:
         return StrixProvider(request_extras=extras)
     return StrixProvider(
         api_key=(llm.root_api_key or "").strip() or None,
