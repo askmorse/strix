@@ -327,8 +327,9 @@ async def test_root_model_runs_the_root_alone_on_that_model(
     _patch_engine_scaffold(monkeypatch, tmp_path, {})
     llm = cast("Any", runner).load_settings().llm
     llm.root_model = root_model
-    llm.api_type = llm.root_api_key = llm.root_api_base = None
+    llm.api_type = llm.root_api_type = llm.root_api_key = llm.root_api_base = None
     monkeypatch.setattr(runner, "model_supports_images", lambda model: model == root_model)
+    monkeypatch.setattr(runner, "root_route_settings", lambda settings: settings)
     root: dict[str, Any] = {}
     spawned: dict[str, Any] = {}
 

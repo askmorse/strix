@@ -773,6 +773,16 @@ def root_has_own_connection(model_name: str, settings: Settings) -> bool:
     ) != bool(codex.subscription_model(llm.model))
 
 
+def root_route_settings(settings: Settings) -> Settings:
+    """``settings`` with ``STRIX_ROOT_API_TYPE``, when set, as the API route choice."""
+    api_type = settings.llm.root_api_type
+    if api_type is None:
+        return settings
+    return settings.model_copy(
+        update={"llm": settings.llm.model_copy(update={"api_type": api_type})}
+    )
+
+
 def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
     """Provider for the root model: its own OpenAI route and, if set, its own endpoint.
 
@@ -790,7 +800,7 @@ def root_model_provider(model_name: str, settings: Settings) -> StrixProvider:
     return StrixProvider(
         api_key=(llm.root_api_key or "").strip() or None,
         base_url=(llm.root_api_base or "").strip() or None,
-        use_responses=resolve_api_type(model_name, settings) == "responses",
+        use_responses=resolve_api_type(model_name, root_route_settings(settings)) == "responses",
         request_extras=extras,
     )
 

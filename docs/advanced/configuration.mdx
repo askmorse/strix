@@ -34,6 +34,11 @@ Configure Strix using environment variables or a config file.
   `LLM_API_BASE` is set, or the root's key is sent to that endpoint.
 </ParamField>
 
+<ParamField path="STRIX_ROOT_API_TYPE" type="string">
+  `STRIX_API_TYPE` for the root model alone. Set it to `chat_completions` when
+  the root's endpoint only serves chat completions.
+</ParamField>
+
 <ParamField path="ROOT_LLM_EXTRA_HEADERS" type="string">
   JSON object of headers for the root model's own connection. Used in place of
   `LLM_EXTRA_HEADERS` when `ROOT_LLM_API_KEY` or `ROOT_LLM_API_BASE` is set, or

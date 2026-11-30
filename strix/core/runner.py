@@ -27,6 +27,7 @@ from strix.config.models import (
     model_supports_images,
     resolve_root_model,
     root_model_provider,
+    root_route_settings,
     supports_strict_tool_schemas,
     uses_chat_completions_tool_schema,
 )
@@ -332,7 +333,9 @@ async def run_strix_scan(
     # The root's model may differ in tool-schema dialect and image input.
     root_llm = resolved_root_model or resolved_model
     logger.info("Root agent model: %s", root_llm)
-    root_chat_completions_tools = uses_chat_completions_tool_schema(root_llm, settings)
+    root_chat_completions_tools = uses_chat_completions_tool_schema(
+        root_llm, root_route_settings(settings) if resolved_root_model else settings
+    )
     root_strict_tool_schemas = supports_strict_tool_schemas(root_llm)
     root_supports_images = model_supports_images(root_llm)
 

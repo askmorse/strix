@@ -47,6 +47,8 @@ class LlmSettings(BaseSettings):
         validation_alias=AliasChoices("STRIX_API_TYPE", "STRIX_FORCE_API"),
         description="Force 'responses' or 'chat_completions' API path",
     )
+    # The same choice for the root model alone, e.g. a chat-only root endpoint.
+    root_api_type: ApiType | None = Field(default=None, alias="STRIX_ROOT_API_TYPE")
     api_key: str | None = Field(
         default=None,
         validation_alias=AliasChoices("LLM_API_KEY", "OPENAI_API_KEY"),
@@ -119,7 +121,7 @@ class LlmSettings(BaseSettings):
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
 
-    @field_validator("api_type", "reasoning_effort", mode="before")
+    @field_validator("api_type", "root_api_type", "reasoning_effort", mode="before")
     @classmethod
     def _normalize_case(cls, value: object) -> object:
         return _lowercase(value)

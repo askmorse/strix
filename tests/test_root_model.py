@@ -12,9 +12,11 @@ from agents.usage import Usage
 from openai import AsyncOpenAI
 
 from strix.config.models import (
+    resolve_api_type,
     resolve_root_model,
     root_has_own_connection,
     root_model_provider,
+    root_route_settings,
     uses_chat_completions_tool_schema,
 )
 from strix.config.settings import LlmSettings, Settings
@@ -87,17 +89,23 @@ def test_root_provider_is_bound_to_the_root_credentials() -> None:
 
 
 @pytest.mark.parametrize(
-    ("api_type", "expected"),
-    [(None, OpenAIResponsesModel), ("chat_completions", OpenAIChatCompletionsModel)],
+    ("api_type", "root_api_type", "expected"),
+    [
+        (None, None, OpenAIResponsesModel),
+        ("chat_completions", None, OpenAIChatCompletionsModel),
+        (None, "chat_completions", OpenAIChatCompletionsModel),
+        ("chat_completions", "responses", OpenAIResponsesModel),
+    ],
 )
-def test_root_base_url_does_not_change_the_route_the_root_tools_are_built_for(
-    api_type: Any, expected: type
+def test_root_client_and_root_tools_use_the_same_api_route(
+    api_type: Any, root_api_type: Any, expected: type
 ) -> None:
-    """The runner picks the root's tool schemas from the same route."""
+    """A root base URL alone changes nothing, as with ``LLM_API_BASE``."""
     settings = Settings(
         llm=LlmSettings(
             STRIX_LLM=MAIN,
             STRIX_API_TYPE=api_type,
+            STRIX_ROOT_API_TYPE=root_api_type,
             ROOT_LLM_API_KEY="root-key",
             ROOT_LLM_API_BASE="https://root.example/v1",
         )
@@ -108,9 +116,11 @@ def test_root_base_url_does_not_change_the_route_the_root_tools_are_built_for(
         model = model._inner
 
     assert isinstance(model, expected)
-    assert uses_chat_completions_tool_schema(ROOT, settings) is (
+    assert uses_chat_completions_tool_schema(ROOT, root_route_settings(settings)) is (
         expected is OpenAIChatCompletionsModel
     )
+    # The scan model's route is untouched by the root's.
+    assert resolve_api_type(MAIN, settings) == (api_type or "responses")
 
 
 @pytest.mark.asyncio
