@@ -341,3 +341,31 @@ def test_root_prices_set_by_hand_cost_the_root_alone(monkeypatch: pytest.MonkeyP
     costs = {agent["agent_id"]: agent["cost"] for agent in ledger.to_record()["agents"]}
     assert costs == {"child": pytest.approx(0.002), "root": pytest.approx(0.03)}
     assert ledger.total_cost == pytest.approx(0.032)
+
+
+@pytest.mark.parametrize(
+    ("saved", "override", "headers"),
+    [
+        (MAIN, "chatgpt/gpt-5", {"X-Root": "1"}),
+        ("chatgpt/gpt-5", MAIN, {"X-Main": "1"}),
+    ],
+)
+def test_root_connection_follows_the_main_model_the_scan_runs_on(
+    saved: str, override: str, headers: dict[str, str]
+) -> None:
+    """``run_strix_scan(model=...)`` can run a main model unlike the saved ``STRIX_LLM``."""
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM=saved,
+            LLM_API_KEY="main-key",
+            LLM_API_BASE="https://main.example/v1",
+            LLM_EXTRA_HEADERS={"X-Main": "1"},
+            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
+        )
+    )
+
+    root = resolve_root_model(override, settings, ROOT)
+
+    assert root is not None
+    assert root.extra_headers == headers
+    assert (root.api_key, root.base_url) == ("main-key", "https://main.example/v1")

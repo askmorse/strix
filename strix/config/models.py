@@ -821,7 +821,7 @@ def resolve_root_model(
     if not name or name == main_model.strip():
         return None
     root_on_subscription = bool(codex.subscription_model(name))
-    main_on_subscription = bool(codex.subscription_model(llm.model))
+    main_on_subscription = bool(codex.subscription_model(main_model))
     # Its own endpoint, or a different kind of auth from the main model's, gives
     # the root its own extra headers and body as well.
     has_own_connection = (
@@ -839,9 +839,10 @@ def resolve_root_model(
             "would be sent to LLM_API_BASE. Set ROOT_LLM_API_BASE to the root model's "
             "endpoint (it can be the same URL as LLM_API_BASE)."
         )
-    elif main_on_subscription:
-        # A subscription main model registers no key or base URL process-wide,
-        # so the ones the root inherits are passed to it here.
+    elif has_own_connection or codex.subscription_model(llm.model):
+        # The root then cannot use the process-wide client: it carries the main
+        # model's headers, and a subscription ``STRIX_LLM`` registers none. The
+        # key and base URL the root inherits are passed to it here instead.
         api_key, base_url = api_key or llm.api_key, base_url or llm.api_base
 
     return RootModel(
