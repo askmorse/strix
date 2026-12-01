@@ -15,41 +15,13 @@ Configure Strix using environment variables or a config file.
   Optional model for the root agent, which plans the scan and coordinates the
   others. When set, sub-agents still run on `STRIX_LLM`.
 
-  The root model can either inherit the main connection or use its own. With no
-  `ROOT_LLM_API_KEY` or `ROOT_LLM_API_BASE`, it inherits `LLM_API_KEY`,
-  `LLM_API_BASE`, `LLM_EXTRA_HEADERS` and `LLM_EXTRA_BODY`. With either one set,
-  it uses the `ROOT_LLM_*` settings below instead.
+  The root model uses the same connection as `STRIX_LLM`: `LLM_API_KEY`,
+  `LLM_API_BASE`, `LLM_EXTRA_HEADERS` and `LLM_EXTRA_BODY`. It must be on the
+  same provider as `STRIX_LLM` (for example two `openrouter/` models), or behind
+  the same `LLM_API_BASE`; the scan stops otherwise.
 
   The `STRIX_LLM_*_COST_PER_MTOK` overrides do not apply to it; it has its own
   `STRIX_ROOT_LLM_*_COST_PER_MTOK` prices.
-</ParamField>
-
-<ParamField path="ROOT_LLM_API_KEY" type="string">
-  API key for `STRIX_ROOT_LLM` when it is on a different provider than `STRIX_LLM`.
-  A `chatgpt/` root model always uses your ChatGPT subscription and ignores this
-  and `ROOT_LLM_API_BASE`.
-</ParamField>
-
-<ParamField path="ROOT_LLM_API_BASE" type="string">
-  Base URL for `STRIX_ROOT_LLM`. It is required with `ROOT_LLM_API_KEY` whenever
-  `LLM_API_BASE` is set: the scan stops rather than send the root's key to that
-  endpoint. It can be the same URL as `LLM_API_BASE`.
-</ParamField>
-
-<ParamField path="STRIX_ROOT_API_TYPE" type="string">
-  `STRIX_API_TYPE` for the root model alone. Set it to `chat_completions` when
-  the root's endpoint only serves chat completions.
-</ParamField>
-
-<ParamField path="ROOT_LLM_EXTRA_HEADERS" type="string">
-  JSON object of headers for the root model's own connection. Used in place of
-  `LLM_EXTRA_HEADERS` when `ROOT_LLM_API_KEY` or `ROOT_LLM_API_BASE` is set, or
-  when only one of the two models is a `chatgpt/` subscription model.
-</ParamField>
-
-<ParamField path="ROOT_LLM_EXTRA_BODY" type="string">
-  JSON object of request body fields for the root model's own connection, used
-  in place of `LLM_EXTRA_BODY` under the same conditions.
 </ParamField>
 
 <ParamField path="LLM_API_KEY" type="string">

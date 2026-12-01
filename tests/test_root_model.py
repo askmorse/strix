@@ -7,21 +7,19 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from agents import OpenAIChatCompletionsModel, OpenAIResponsesModel, RunConfig
-from agents.models import _openai_shared
 from agents.usage import Usage
-from openai import AsyncOpenAI
 
 from strix.config.models import (
-    RootModel,
     resolve_api_type,
     resolve_root_model,
+    root_model_provider,
+    uses_chat_completions_tool_schema,
 )
 from strix.config.settings import LlmSettings, Settings
 from strix.core import execution
 from strix.core.agents import AgentCoordinator
 from strix.core.execution import spawn_child_agent
 from strix.core.hooks import LLM_MODEL_KEY, SUBAGENT_CONTEXT_KEY, ReportUsageHooks
-from strix.llm import compaction
 from strix.report import usage as usage_module
 from strix.report.usage import LLMUsageLedger
 
@@ -38,90 +36,9 @@ def _settings(root_model: str | None) -> Settings:
     return Settings(llm=LlmSettings(STRIX_LLM=MAIN, STRIX_ROOT_LLM=root_model))
 
 
-def _root(settings: Settings, name: str = ROOT) -> RootModel:
-    root = resolve_root_model(settings.llm.model or "", settings, name)
-    assert root is not None
-    return root
-
-
 @pytest.mark.parametrize("configured", [None, "", "  ", MAIN, f" {MAIN} "])
 def test_no_second_model_means_no_separate_root_model(configured: str | None) -> None:
-    assert resolve_root_model(MAIN, _settings(configured)) is None
-
-
-def test_a_root_model_is_resolved_and_an_override_wins() -> None:
-    assert _root(_settings(f" {ROOT} "), "").name == ROOT
-    assert _root(_settings(ROOT), "openai/other").name == "openai/other"
-
-
-@pytest.mark.parametrize(
-    ("main", "root", "key", "base", "own"),
-    [
-        (MAIN, ROOT, None, None, False),
-        (MAIN, ROOT, " root-key ", None, True),
-        (MAIN, ROOT, None, "https://root.example/v1", True),
-        ("chatgpt/gpt-5", ROOT, None, None, True),
-        (MAIN, "chatgpt/gpt-5", None, None, True),
-        ("chatgpt/gpt-5", "chatgpt/gpt-5-mini", None, None, False),
-    ],
-)
-def test_root_has_its_own_connection_with_credentials_or_another_auth_kind(
-    main: str, root: str, key: str | None, base: str | None, own: bool
-) -> None:
-    """Its own connection carries the root headers and body, never the main model's."""
-    settings = Settings(
-        llm=LlmSettings(
-            STRIX_LLM=main,
-            LLM_EXTRA_HEADERS={"X-Main": "1"},
-            LLM_EXTRA_BODY={"main": 1},
-            ROOT_LLM_API_KEY=key,
-            ROOT_LLM_API_BASE=base,
-            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
-        )
-    )
-
-    resolved = _root(settings, root)
-
-    expected = ({"X-Root": "1"}, None) if own else ({"X-Main": "1"}, {"main": 1})
-    assert (resolved.extra_headers, resolved.extra_body) == expected
-    assert resolved.provider().request_extras == expected
-    if not root.startswith("chatgpt/"):
-        assert resolved.api_key == (key.strip() if key else None)
-        assert resolved.base_url == base
-
-
-@pytest.mark.parametrize(
-    ("api_type", "root_api_type", "expected"),
-    [
-        (None, None, OpenAIResponsesModel),
-        ("chat_completions", None, OpenAIChatCompletionsModel),
-        (None, "chat_completions", OpenAIChatCompletionsModel),
-        ("chat_completions", "responses", OpenAIResponsesModel),
-    ],
-)
-def test_root_client_and_root_tools_use_the_same_api_route(
-    api_type: Any, root_api_type: Any, expected: type
-) -> None:
-    """A root base URL alone changes nothing, as with ``LLM_API_BASE``."""
-    settings = Settings(
-        llm=LlmSettings(
-            STRIX_LLM=MAIN,
-            STRIX_API_TYPE=api_type,
-            STRIX_ROOT_API_TYPE=root_api_type,
-            ROOT_LLM_API_KEY="root-key",
-            ROOT_LLM_API_BASE="https://root.example/v1",
-        )
-    )
-
-    root = _root(settings)
-    model: Any = root.provider().get_model(ROOT)
-    while hasattr(model, "_inner"):
-        model = model._inner
-
-    assert isinstance(model, expected)
-    assert root.chat_completions_tools is (expected is OpenAIChatCompletionsModel)
-    # The scan model's route is untouched by the root's.
-    assert resolve_api_type(MAIN, settings) == (api_type or "responses")
+    assert resolve_root_model(MAIN, _settings(configured)) == ""
 
 
 @pytest.mark.asyncio
@@ -186,51 +103,6 @@ async def test_usage_is_recorded_against_the_model_the_agent_ran_on(
     assert state.record_sdk_usage.call_args.kwargs["model"] == expected
 
 
-def test_root_key_is_used_even_when_the_main_headers_registered_a_default_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    main_client = AsyncOpenAI(api_key="main-key", base_url="https://main.example/v1")
-    monkeypatch.setattr(_openai_shared, "_default_openai_client", main_client)
-    settings = Settings(llm=LlmSettings(STRIX_LLM=MAIN, ROOT_LLM_API_KEY="root-key"))
-
-    model: Any = _root(settings).provider().get_model(ROOT)
-    while hasattr(model, "_inner"):
-        model = model._inner
-
-    assert model._client.api_key == "root-key"
-
-
-@pytest.mark.asyncio
-async def test_compaction_sends_the_providers_headers_and_body(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sent: dict[str, Any] = {}
-
-    def _make_model_settings(*_args: Any, **kwargs: Any) -> Any:
-        sent.update(kwargs)
-        raise RuntimeError("stop")
-
-    monkeypatch.setattr(compaction, "load_settings", lambda: _settings(ROOT))
-    monkeypatch.setattr(compaction, "make_model_settings", _make_model_settings)
-    provider = MagicMock(request_extras=({"X-Root": "1"}, {"root": 1}))
-
-    with pytest.raises(RuntimeError, match="stop"):
-        await compaction._summarize(ROOT, "prompt", 10, provider)
-
-    assert (sent["extra_headers"], sent["extra_body"]) == ({"X-Root": "1"}, {"root": 1})
-
-
-def test_a_metered_model_is_costed_next_to_a_subscription_model() -> None:
-    ledger = LLMUsageLedger()
-    usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
-
-    ledger.record(agent_id="child", usage=usage, model="chatgpt/gpt-5")
-    assert ledger.total_cost == 0
-
-    ledger.record(agent_id="root", usage=usage, model=ROOT)
-    assert ledger.total_cost > 0
-
-
 def test_unpriced_root_gets_its_token_share_of_the_observed_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -283,43 +155,6 @@ def test_a_resumed_scan_keeps_charging_an_unpriced_root(
     assert resumed.total_cost == ledger.total_cost == pytest.approx(3.002)
 
 
-@pytest.mark.parametrize("base", [None, "https://main.example/v1"])
-def test_metered_root_inherits_the_key_and_base_of_a_subscription_main_model(
-    base: str | None,
-) -> None:
-    settings = Settings(
-        llm=LlmSettings(
-            STRIX_LLM="chatgpt/gpt-5",
-            LLM_API_KEY="main-key",
-            LLM_API_BASE=base,
-            LLM_EXTRA_HEADERS={"X-Main": "1"},
-        )
-    )
-
-    root = _root(settings)
-    model: Any = root.provider().get_model(ROOT)
-    while hasattr(model, "_inner"):
-        model = model._inner
-
-    assert (root.api_key, root.base_url) == ("main-key", base)
-    assert model._client.api_key == "main-key"
-    assert root.extra_headers is None
-
-
-def test_root_key_without_a_root_base_is_refused_when_it_would_go_to_the_main_base() -> None:
-    llm = {"STRIX_LLM": MAIN, "ROOT_LLM_API_KEY": "root-key"}
-    main_base = "https://main.example/v1"
-
-    with pytest.raises(ValueError, match="ROOT_LLM_API_BASE"):
-        _root(Settings(llm=LlmSettings(**llm, LLM_API_BASE=main_base)))
-
-    assert _root(Settings(llm=LlmSettings(**llm))).base_url is None
-    same_base = Settings(
-        llm=LlmSettings(**llm, LLM_API_BASE=main_base, ROOT_LLM_API_BASE=main_base)
-    )
-    assert _root(same_base).base_url == main_base
-
-
 def test_root_prices_set_by_hand_cost_the_root_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings(
         llm=LlmSettings(
@@ -343,29 +178,64 @@ def test_root_prices_set_by_hand_cost_the_root_alone(monkeypatch: pytest.MonkeyP
     assert ledger.total_cost == pytest.approx(0.032)
 
 
+def test_a_root_model_is_resolved_and_an_override_wins() -> None:
+    assert resolve_root_model(MAIN, _settings(f" {ROOT} ")) == ROOT
+    assert resolve_root_model(MAIN, _settings(ROOT), "openai/other") == "openai/other"
+
+
 @pytest.mark.parametrize(
-    ("saved", "override", "headers"),
+    ("main", "root"),
     [
-        (MAIN, "chatgpt/gpt-5", {"X-Root": "1"}),
-        ("chatgpt/gpt-5", MAIN, {"X-Main": "1"}),
+        (MAIN, "anthropic/claude-sonnet-4-5"),
+        (MAIN, "chatgpt/gpt-5"),
+        ("chatgpt/gpt-5", ROOT),
+        ("openrouter/openai/gpt-5", ROOT),
     ],
 )
-def test_root_connection_follows_the_main_model_the_scan_runs_on(
-    saved: str, override: str, headers: dict[str, str]
+def test_root_on_another_provider_is_refused(main: str, root: str) -> None:
+    """The root is called with the main model's key, which must not go elsewhere."""
+    settings = Settings(llm=LlmSettings(STRIX_LLM=main, LLM_API_BASE="https://gw.example/v1"))
+    no_base = Settings(llm=LlmSettings(STRIX_LLM=main))
+
+    with pytest.raises(ValueError, match="different provider"):
+        resolve_root_model(main, no_base, root)
+    # One LLM_API_BASE serves every model, but never a subscription model.
+    if "chatgpt/" in main + root:
+        with pytest.raises(ValueError, match="different provider"):
+            resolve_root_model(main, settings, root)
+    else:
+        assert resolve_root_model(main, settings, root) == root
+
+
+@pytest.mark.parametrize(
+    ("main", "root"),
+    [(MAIN, "gpt-5"), ("openrouter/a/b", "litellm/openrouter/c/d"), ("chatgpt/gpt-5", "chatgpt/x")],
+)
+def test_root_on_the_same_provider_is_accepted(main: str, root: str) -> None:
+    assert resolve_root_model(main, Settings(llm=LlmSettings(STRIX_LLM=main)), root) == root
+
+
+@pytest.mark.parametrize(
+    ("root", "api_type", "expected"),
+    [
+        (ROOT, None, OpenAIResponsesModel),
+        (ROOT, "chat_completions", OpenAIChatCompletionsModel),
+        ("openai/my-private-model", None, OpenAIChatCompletionsModel),
+    ],
+)
+def test_root_client_and_root_tools_use_the_root_models_api_route(
+    monkeypatch: pytest.MonkeyPatch, root: str, api_type: Any, expected: type
 ) -> None:
-    """``run_strix_scan(model=...)`` can run a main model unlike the saved ``STRIX_LLM``."""
-    settings = Settings(
-        llm=LlmSettings(
-            STRIX_LLM=saved,
-            LLM_API_KEY="main-key",
-            LLM_API_BASE="https://main.example/v1",
-            LLM_EXTRA_HEADERS={"X-Main": "1"},
-            ROOT_LLM_EXTRA_HEADERS={"X-Root": "1"},
-        )
+    """The process-wide route is the main model's; the root's is worked out for its own model."""
+    monkeypatch.setenv("OPENAI_API_KEY", "main-key")
+    settings = Settings(llm=LlmSettings(STRIX_LLM=MAIN, STRIX_API_TYPE=api_type))
+
+    model: Any = root_model_provider(root, settings).get_model(root)
+    while hasattr(model, "_inner"):
+        model = model._inner
+
+    assert isinstance(model, expected)
+    assert uses_chat_completions_tool_schema(root, settings) is (
+        expected is OpenAIChatCompletionsModel
     )
-
-    root = resolve_root_model(override, settings, ROOT)
-
-    assert root is not None
-    assert root.extra_headers == headers
-    assert (root.api_key, root.base_url) == ("main-key", "https://main.example/v1")
+    assert resolve_api_type(MAIN, settings) == (api_type or "responses")

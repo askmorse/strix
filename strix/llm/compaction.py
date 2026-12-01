@@ -303,18 +303,13 @@ async def _summarize(
     model: str, prompt: str, max_tokens: int, provider: ModelProvider | None = None
 ) -> str | None:
     llm = load_settings().llm
-    # The root agent's provider carries its own connection's headers and body.
-    extra_headers, extra_body = getattr(provider, "request_extras", None) or (
-        llm.extra_headers,
-        llm.extra_body,
-    )
     model_settings = make_model_settings(
         None,
         model_name=model,
         request_timeout=llm.timeout,
         prompt_cache=False,
-        extra_headers=extra_headers,
-        extra_body=extra_body,
+        extra_headers=llm.extra_headers,
+        extra_body=llm.extra_body,
         has_tools=False,
     ).resolve(ModelSettings(max_tokens=max_tokens))
     try:

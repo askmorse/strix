@@ -84,10 +84,6 @@ def check_header_safe_credentials(settings: Settings) -> None:
     llm = settings.llm
     dedupe = settings.dedupe
     candidates = _header_candidates("", llm.model, llm.api_key, llm.extra_headers)
-    if llm.root_model:
-        candidates += _header_candidates(
-            "ROOT_", llm.root_model, (llm.root_api_key or "").strip(), llm.root_extra_headers
-        )
     if dedupe.model:
         candidates += _header_candidates(
             "DEDUPE_", dedupe.model, (dedupe.api_key or "").strip(), dedupe.extra_headers
@@ -114,6 +110,7 @@ async def preflight_model_connection(
         StrixProvider,
         configure_sdk_model_defaults,
         resolve_root_model,
+        root_model_provider,
     )
 
     resolved_settings = load_settings() if settings is None else settings
@@ -129,21 +126,22 @@ async def preflight_model_connection(
         api_base_setting="LLM_API_BASE",
     )
 
-    root = resolve_root_model(model_name, resolved_settings)
-    if root is None:
-        return
     llm = resolved_settings.llm
+    root_model = ""
     try:
+        root_model = resolve_root_model(model_name, resolved_settings)
+        if not root_model:
+            return
         await preflight_request(
-            root.provider().get_model(root.name),
-            model_name=root.name,
-            extra_headers=root.extra_headers,
-            extra_body=root.extra_body,
+            root_model_provider(root_model, resolved_settings).get_model(root_model),
+            model_name=root_model,
+            extra_headers=llm.extra_headers,
+            extra_body=llm.extra_body,
             timeout=llm.preflight_timeout,
-            api_base_setting="ROOT_LLM_API_BASE" if llm.root_api_base else "LLM_API_BASE",
+            api_base_setting="LLM_API_BASE",
         )
     except Exception as exc:
-        raise ModelConnectionError(root.name, exc) from exc
+        raise ModelConnectionError(root_model or model_name, exc) from exc
 
 
 async def preflight_request(

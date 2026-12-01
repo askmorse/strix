@@ -30,25 +30,14 @@ class LlmSettings(BaseSettings):
     model_config = _BASE_CONFIG
 
     model: str | None = Field(default=None, alias="STRIX_LLM")
-    # The root agent's own model; sub-agents stay on ``STRIX_LLM``.
+    # The root agent's own model, on the same provider and connection as
+    # ``STRIX_LLM``; sub-agents stay on ``STRIX_LLM``.
     root_model: str | None = Field(default=None, alias="STRIX_ROOT_LLM")
-    # Setting a key or base gives the root model its own connection, apart from
-    # ``LLM_API_KEY``/``LLM_API_BASE`` and with its own headers and body fields.
-    root_api_key: str | None = Field(default=None, alias="ROOT_LLM_API_KEY", repr=False)
-    root_api_base: str | None = Field(default=None, alias="ROOT_LLM_API_BASE")
-    root_extra_headers: dict[str, str] | None = Field(
-        default=None, alias="ROOT_LLM_EXTRA_HEADERS", repr=False
-    )
-    root_extra_body: dict[str, Any] | None = Field(
-        default=None, alias="ROOT_LLM_EXTRA_BODY", repr=False
-    )
     api_type: ApiType | None = Field(
         default=None,
         validation_alias=AliasChoices("STRIX_API_TYPE", "STRIX_FORCE_API"),
         description="Force 'responses' or 'chat_completions' API path",
     )
-    # The same choice for the root model alone, e.g. a chat-only root endpoint.
-    root_api_type: ApiType | None = Field(default=None, alias="STRIX_ROOT_API_TYPE")
     api_key: str | None = Field(
         default=None,
         validation_alias=AliasChoices("LLM_API_KEY", "OPENAI_API_KEY"),
@@ -134,7 +123,7 @@ class LlmSettings(BaseSettings):
         alias="LLM_MAX_TOOL_CALLS_PER_TURN",
     )
 
-    @field_validator("api_type", "root_api_type", "reasoning_effort", mode="before")
+    @field_validator("api_type", "reasoning_effort", mode="before")
     @classmethod
     def _normalize_case(cls, value: object) -> object:
         return _lowercase(value)

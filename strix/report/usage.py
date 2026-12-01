@@ -8,7 +8,6 @@ from typing import Any
 from agents.usage import Usage, deserialize_usage, serialize_usage
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
-from strix.config import codex
 from strix.config.loader import load_settings
 from strix.report.pricing import resolve_litellm_model
 
@@ -112,8 +111,7 @@ class LLMUsageLedger:
         if model:
             metadata["model"] = model
 
-        # A subscription model's calls are free even when the other model is metered.
-        if not self.zero_cost and not codex.subscription_model(model):
+        if not self.zero_cost:
             estimated = _estimate_litellm_cost(usage, model)
             if estimated:
                 self._estimated_cost += estimated
@@ -169,11 +167,9 @@ class LLMUsageLedger:
         return _round_cost(self._observed_cost if self._has_observed_cost else self._estimated_cost)
 
     def _configured_agent_cost(self, agent_id: str, prices: dict[str, Prices]) -> float:
-        agent_model = self._agent_metadata.get(agent_id, {}).get("model")
-        if codex.subscription_model(agent_model):
-            return 0.0
-        if (agent_model or "") in prices:
-            return _configured_usage_cost(self._agent_usage[agent_id], prices[agent_model or ""])
+        agent_model = self._agent_metadata.get(agent_id, {}).get("model") or ""
+        if agent_model in prices:
+            return _configured_usage_cost(self._agent_usage[agent_id], prices[agent_model])
         estimated = self._agent_estimated_cost.get(agent_id, 0.0)
         if estimated or not self._has_observed_cost:
             return estimated
