@@ -174,6 +174,7 @@ class LLMUsageLedger:
         model, prices = _configured_prices()
         total_cost = self.total_cost
         record["cost"] = total_cost
+        record["observed_cost"] = self._observed_cost if self._has_observed_cost else None
         record["providers"] = {name: tally.model_dump() for name, tally in self._providers.items()}
         record["agents"] = []
 
@@ -230,6 +231,10 @@ class LLMUsageLedger:
         persisted_cost = _float_or_zero(raw_usage.get("cost"))
         self._observed_cost = persisted_cost
         self._estimated_cost = persisted_cost
+        observed_cost = raw_usage.get("observed_cost")
+        if observed_cost is not None:
+            self._observed_cost = _float_or_zero(observed_cost)
+            self._has_observed_cost = True
 
         for raw_agent in raw_usage.get("agents") or []:
             if not isinstance(raw_agent, dict):
@@ -243,10 +248,15 @@ class LLMUsageLedger:
                 logger.exception("Failed to hydrate llm_usage for agent %s", agent_id)
                 self._agent_usage[agent_id] = Usage()
 
-            self._agent_estimated_cost[agent_id] = _float_or_zero(raw_agent.get("cost"))
             metadata: dict[str, str] = {}
             agent_name = raw_agent.get("agent_name")
             model = raw_agent.get("model")
+            # An unpriced model's cost is its share of the observed cost, which is
+            # worked out again as that grows rather than kept at the saved amount.
+            if not self._has_observed_cost or _estimate_litellm_cost(
+                self._agent_usage[agent_id], model if isinstance(model, str) else None
+            ):
+                self._agent_estimated_cost[agent_id] = _float_or_zero(raw_agent.get("cost"))
             if isinstance(agent_name, str) and agent_name:
                 metadata["agent_name"] = agent_name
             if isinstance(model, str) and model:

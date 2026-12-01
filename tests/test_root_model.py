@@ -262,3 +262,22 @@ async def test_compaction_summarizes_through_the_agents_own_provider(
     await execution._compact_session(MagicMock(), MagicMock(), run_config, force=False)
 
     assert seen["provider"] is run_config.model_provider
+
+
+def test_a_resumed_scan_keeps_charging_an_unpriced_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(usage_module, "_configured_prices", lambda: (MAIN, (1.0, 1.0, None)))
+    usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
+    ledger = LLMUsageLedger()
+    ledger.record(agent_id="child", usage=usage, model=MAIN)
+    ledger.record(agent_id="root", usage=usage, model="gateway/unpriced-model")
+    ledger.record_observed_cost(2.0)
+    resumed = LLMUsageLedger()
+    resumed.hydrate(ledger.to_record())
+    assert resumed.total_cost == ledger.total_cost
+
+    ledger.record_observed_cost(4.0)
+    resumed.record_observed_cost(4.0)
+
+    assert resumed.total_cost == ledger.total_cost == pytest.approx(3.002)
