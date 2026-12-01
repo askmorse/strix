@@ -820,24 +820,37 @@ def resolve_root_model(
     name = (override or llm.root_model or "").strip()
     if not name or name == main_model.strip():
         return None
-    # A chatgpt/ model uses the subscription, which takes no key or base URL.
-    subscription = bool(codex.subscription_model(name))
+    root_on_subscription = bool(codex.subscription_model(name))
+    main_on_subscription = bool(codex.subscription_model(llm.model))
     # Its own endpoint, or a different kind of auth from the main model's, gives
     # the root its own extra headers and body as well.
-    main_subscription = bool(codex.subscription_model(llm.model))
-    own = bool(llm.root_api_key or llm.root_api_base) or subscription != main_subscription
-    # A subscription main model registers no key or base URL process-wide, so
-    # the ones the root inherits are passed to it here.
-    key, base = llm.root_api_key, llm.root_api_base
-    if main_subscription:
-        key, base = key or llm.api_key, base or llm.api_base
+    has_own_connection = (
+        bool(llm.root_api_key or llm.root_api_base) or root_on_subscription != main_on_subscription
+    )
+
+    api_key = (llm.root_api_key or "").strip() or None
+    base_url = (llm.root_api_base or "").strip() or None
+    if root_on_subscription:
+        # The ChatGPT subscription takes no key or base URL.
+        api_key = base_url = None
+    elif api_key and not base_url and llm.api_base:
+        raise ValueError(
+            "ROOT_LLM_API_KEY is set without ROOT_LLM_API_BASE, so the root model's key "
+            "would be sent to LLM_API_BASE. Set ROOT_LLM_API_BASE to the root model's "
+            "endpoint (it can be the same URL as LLM_API_BASE)."
+        )
+    elif main_on_subscription:
+        # A subscription main model registers no key or base URL process-wide,
+        # so the ones the root inherits are passed to it here.
+        api_key, base_url = api_key or llm.api_key, base_url or llm.api_base
+
     return RootModel(
         name=name,
-        api_key=None if subscription else (key or "").strip() or None,
-        base_url=None if subscription else (base or "").strip() or None,
+        api_key=api_key,
+        base_url=base_url,
         api_type=_api_type(name, llm.root_api_type or llm.api_type),
-        extra_headers=llm.root_extra_headers if own else llm.extra_headers,
-        extra_body=llm.root_extra_body if own else llm.extra_body,
+        extra_headers=llm.root_extra_headers if has_own_connection else llm.extra_headers,
+        extra_body=llm.root_extra_body if has_own_connection else llm.extra_body,
     )
 
 

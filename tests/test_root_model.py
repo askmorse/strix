@@ -234,7 +234,7 @@ def test_a_metered_model_is_costed_next_to_a_subscription_model() -> None:
 def test_unpriced_root_gets_its_token_share_of_the_observed_cost(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(usage_module, "_configured_prices", lambda: (MAIN, (1.0, 1.0, None)))
+    monkeypatch.setattr(usage_module, "_configured_prices", lambda: {MAIN: (1.0, 1.0, None)})
     ledger = LLMUsageLedger()
     usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
     ledger.record(agent_id="child", usage=usage, model=MAIN)
@@ -267,7 +267,7 @@ async def test_compaction_summarizes_through_the_agents_own_provider(
 def test_a_resumed_scan_keeps_charging_an_unpriced_root(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(usage_module, "_configured_prices", lambda: (MAIN, (1.0, 1.0, None)))
+    monkeypatch.setattr(usage_module, "_configured_prices", lambda: {MAIN: (1.0, 1.0, None)})
     usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
     ledger = LLMUsageLedger()
     ledger.record(agent_id="child", usage=usage, model=MAIN)
@@ -304,3 +304,40 @@ def test_metered_root_inherits_the_key_and_base_of_a_subscription_main_model(
     assert (root.api_key, root.base_url) == ("main-key", base)
     assert model._client.api_key == "main-key"
     assert root.extra_headers is None
+
+
+def test_root_key_without_a_root_base_is_refused_when_it_would_go_to_the_main_base() -> None:
+    llm = {"STRIX_LLM": MAIN, "ROOT_LLM_API_KEY": "root-key"}
+    main_base = "https://main.example/v1"
+
+    with pytest.raises(ValueError, match="ROOT_LLM_API_BASE"):
+        _root(Settings(llm=LlmSettings(**llm, LLM_API_BASE=main_base)))
+
+    assert _root(Settings(llm=LlmSettings(**llm))).base_url is None
+    same_base = Settings(
+        llm=LlmSettings(**llm, LLM_API_BASE=main_base, ROOT_LLM_API_BASE=main_base)
+    )
+    assert _root(same_base).base_url == main_base
+
+
+def test_root_prices_set_by_hand_cost_the_root_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM=MAIN,
+            STRIX_LLM_INPUT_COST_PER_MTOK=1,
+            STRIX_LLM_OUTPUT_COST_PER_MTOK=1,
+            STRIX_ROOT_LLM="gateway/unpriced-model",
+            STRIX_ROOT_LLM_INPUT_COST_PER_MTOK=10,
+            STRIX_ROOT_LLM_OUTPUT_COST_PER_MTOK=20,
+        )
+    )
+    monkeypatch.setattr(usage_module, "load_settings", lambda: settings)
+    ledger = LLMUsageLedger()
+    usage = Usage(requests=1, input_tokens=1000, output_tokens=1000, total_tokens=2000)
+
+    ledger.record(agent_id="child", usage=usage, model=MAIN)
+    ledger.record(agent_id="root", usage=usage, model="gateway/unpriced-model")
+
+    costs = {agent["agent_id"]: agent["cost"] for agent in ledger.to_record()["agents"]}
+    assert costs == {"child": pytest.approx(0.002), "root": pytest.approx(0.03)}
+    assert ledger.total_cost == pytest.approx(0.032)
