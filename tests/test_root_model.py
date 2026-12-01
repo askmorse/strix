@@ -195,7 +195,7 @@ def test_a_root_model_is_resolved_and_an_override_wins() -> None:
 def test_root_on_another_provider_is_refused(main: str, root: str) -> None:
     """The root is called with the main model's key, which must not go elsewhere."""
     settings = Settings(llm=LlmSettings(STRIX_LLM=main, LLM_API_BASE="https://gw.example/v1"))
-    no_base = Settings(llm=LlmSettings(STRIX_LLM=main))
+    no_base = Settings(llm=LlmSettings(STRIX_LLM=main, LLM_API_BASE=None))
 
     with pytest.raises(ValueError, match="different provider"):
         resolve_root_model(main, no_base, root)
@@ -212,7 +212,9 @@ def test_root_on_another_provider_is_refused(main: str, root: str) -> None:
     [(MAIN, "gpt-5"), ("openrouter/a/b", "litellm/openrouter/c/d"), ("chatgpt/gpt-5", "chatgpt/x")],
 )
 def test_root_on_the_same_provider_is_accepted(main: str, root: str) -> None:
-    assert resolve_root_model(main, Settings(llm=LlmSettings(STRIX_LLM=main)), root) == root
+    settings = Settings(llm=LlmSettings(STRIX_LLM=main, LLM_API_BASE=None))
+
+    assert resolve_root_model(main, settings, root) == root
 
 
 @pytest.mark.parametrize(
