@@ -281,3 +281,26 @@ def test_a_resumed_scan_keeps_charging_an_unpriced_root(
     resumed.record_observed_cost(4.0)
 
     assert resumed.total_cost == ledger.total_cost == pytest.approx(3.002)
+
+
+@pytest.mark.parametrize("base", [None, "https://main.example/v1"])
+def test_metered_root_inherits_the_key_and_base_of_a_subscription_main_model(
+    base: str | None,
+) -> None:
+    settings = Settings(
+        llm=LlmSettings(
+            STRIX_LLM="chatgpt/gpt-5",
+            LLM_API_KEY="main-key",
+            LLM_API_BASE=base,
+            LLM_EXTRA_HEADERS={"X-Main": "1"},
+        )
+    )
+
+    root = _root(settings)
+    model: Any = root.provider().get_model(ROOT)
+    while hasattr(model, "_inner"):
+        model = model._inner
+
+    assert (root.api_key, root.base_url) == ("main-key", base)
+    assert model._client.api_key == "main-key"
+    assert root.extra_headers is None

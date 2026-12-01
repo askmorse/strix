@@ -824,13 +824,17 @@ def resolve_root_model(
     subscription = bool(codex.subscription_model(name))
     # Its own endpoint, or a different kind of auth from the main model's, gives
     # the root its own extra headers and body as well.
-    own = bool(llm.root_api_key or llm.root_api_base) or subscription != bool(
-        codex.subscription_model(llm.model)
-    )
+    main_subscription = bool(codex.subscription_model(llm.model))
+    own = bool(llm.root_api_key or llm.root_api_base) or subscription != main_subscription
+    # A subscription main model registers no key or base URL process-wide, so
+    # the ones the root inherits are passed to it here.
+    key, base = llm.root_api_key, llm.root_api_base
+    if main_subscription:
+        key, base = key or llm.api_key, base or llm.api_base
     return RootModel(
         name=name,
-        api_key=None if subscription else (llm.root_api_key or "").strip() or None,
-        base_url=None if subscription else (llm.root_api_base or "").strip() or None,
+        api_key=None if subscription else (key or "").strip() or None,
+        base_url=None if subscription else (base or "").strip() or None,
         api_type=_api_type(name, llm.root_api_type or llm.api_type),
         extra_headers=llm.root_extra_headers if own else llm.extra_headers,
         extra_body=llm.root_extra_body if own else llm.extra_body,
